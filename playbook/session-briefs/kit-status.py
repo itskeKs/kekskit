@@ -11,9 +11,10 @@ collects what only the owner can resolve.
 
     kit-status.py [project ...] [--json] [--no-issues]
 
-A project argument is a part of an env file's name (several arguments add up); without one all
-projects are read. Errors (auth, network, missing CLI) are reported in the project's block and never
-stop the run. Optional keys in a project file: GITLAB_HOST (otherwise taken from the checkout's
+A project argument is the name of an env file (`shop` for shop.env, not for shop-site.env) or, when no file
+has that name, a part of one (several arguments add up); without one all projects are read. Errors (auth,
+network, missing CLI) are reported in the project's block and never stop the run. Optional keys in a
+project file: GITLAB_HOST (otherwise taken from the checkout's
 origin remote), MERGE_BY (`session`, the default, or `maintainer`: someone else merges, so only our own
 open PRs are listed, as "Waiting for maintainer" with CI, review decision and whether others committed
 to them, and only the owner's issues: assigned to the owner, or opened by the owner without an assignee).
@@ -166,11 +167,15 @@ def projects_here(root: Path, cwd: Path) -> list:
 
 
 def load_projects(root: Path, names=()) -> list:
-    """Every `<root>/briefs/*.env`, or those whose file name contains one of `names` (case-insensitive)."""
+    """Every `<root>/briefs/*.env`, or per name the file with exactly that name (case-insensitive) and, when there is
+    none, those whose file name contains it. `shop` is `shop.env` alone even next to `shop-site.env`."""
     files = sorted((Path(root) / "briefs").glob("*.env"))
-    wanted = [n.lower() for n in names]
-    if wanted:
-        files = [f for f in files if any(n in f.stem.lower() for n in wanted)]
+    if names:
+        chosen = set()
+        for name in (n.lower() for n in names):
+            exact = [f for f in files if f.stem.lower() == name]
+            chosen |= set(exact or [f for f in files if name in f.stem.lower()])
+        files = [f for f in files if f in chosen]
     return [project_from_env(parse_env(f.read_text()), f.stem) for f in files]
 
 
@@ -667,10 +672,12 @@ class GitHub:
         return self._comments(data.get("comments"))
 
     # Outcomes: issues of any state with their comments, the evidence of an outcome is a comment.
-    OUTCOME_FIELDS = "number,title,state,labels,url,comments"
+    OUTCOME_FIELDS = "number,title,state,labels,url,comments,stateReason"
 
     def _outcome_issue(self, d):
-        return {"number": d["number"], "title": d["title"], "url": d.get("url", ""), "state": normalize_state(d.get("state")),
+        state = normalize_state(d.get("state"))
+        return {"number": d["number"], "title": d["title"], "url": d.get("url", ""), "state": state,
+                "dropped": state == "closed" and str(d.get("stateReason") or "").upper() == "NOT_PLANNED",  # closed, never merged
                 "labels": [label["name"] for label in d.get("labels") or []], "comments": self._comments(d.get("comments"))}
 
     def label_issues(self, label):
@@ -1302,7 +1309,7 @@ def render_text(results, items) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Overview of the kit's session chains across projects (read-only).")
-    parser.add_argument("projects", nargs="*", help="part of a project file name; default: the project of the current directory, the projects below it, else all")
+    parser.add_argument("projects", nargs="*", help="a project file name, else a part of one; default: the project of the current directory, the projects below it, else all")
     parser.add_argument("--all", action="store_true", help="all projects, even when run inside a project checkout")
     parser.add_argument("--json", action="store_true", help="print one JSON document instead of text")
     parser.add_argument("--no-issues", action="store_true", help="skip the issue list (faster; no issue flags or chain check)")

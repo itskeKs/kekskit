@@ -33,14 +33,23 @@ by tier as before. The format, one rule per line:
 
 A line that names an issue first (mode, requires, hold) places that issue under the outcome it
 stands in: its label must name the same outcome. Prose, blank lines, HTML comments and fenced code
-are ignored; any other list line is a format problem.
+are ignored; any other list line is a format problem, and so is an issue number that is 0 or has more
+than nine digits (`MAX_ISSUE`). A roadmap whose section holds no `### <id>:` heading has no outcomes:
+`parse` returns None, as for a roadmap without the section.
 
-Evidence is a comment on the issue (or its PR) that opens with
+Evidence is a comment on the issue that opens with
 `Evidence for outcome <id>: passed | failed | partially evidenced | blocked` and lists the fields
 Issue/PR, Candidate SHA, Evidence, Observed, Blocker and Next action as `- Field: value` lines
-(`none`, `-`, `n/a` and an empty value mean nothing). The newest record per outcome id wins
-(`parse_evidence`). A `passed` record counts as `partially evidenced` while it has no Observed value,
-no Evidence, or only a CI run as evidence: a green build is no user check.
+(`none`, `-`, `n/a` and an empty value mean nothing, whatever punctuation follows them). The newest
+record per outcome id wins (`parse_evidence`). A `passed` record counts as `partially evidenced`
+unless it has an Observed value and its Evidence holds at least one URL that is not a CI run (a URL
+containing `/actions/runs/`, `/runs/`, `/checks`, `/-/pipelines/` or `/-/jobs/`): a green build is no
+user check, and words without a link prove nothing.
+
+An issue that the host reports as closed as not planned (GitHub: stateReason NOT_PLANNED; GitLab has no
+close reason) is dropped: it never counts as merged. It does not satisfy a `requires` (the section
+needs that line removed), it does not make a ship-together group partly merged, it does not hold a
+check back and it is not an issue of its outcome for status and evidence.
 
 `evaluate()` turns the Queue, the tracker's issues and the open issues into one plain structure (dicts
 and lists only, so it survives `json.dumps`): per outcome its issues in work order with mode, tier,
@@ -48,6 +57,7 @@ latest evidence and the reason an open issue cannot be worked now, its status (f
 partially evidenced, not started), the next workable issue and the next action; the single next issue to
 work on with the reason it was chosen, the candidates skipped before it and why; the open issues that
 belong to no outcome; and the rule violations (format, label, requires, ship_together, check, order).
+The check violations include a cycle of checks that wait for each other.
 
 This module is imported by kit-status.py and fill-brief.py; it has no dependencies beyond the
 standard library and never writes anything.
@@ -66,6 +76,7 @@ DEFAULT_LABEL_PREFIX = "outcome:"
 MODES = ("implement", "reconcile", "check")
 RELEASE_MARK = "[release-critical]"
 OWNERS_WORD = ""  # the condition of a hold without `until`: it lasts until the owner's word
+MAX_ISSUE = 999_999_999  # issue numbers run from 1 to this; anything else is a format problem, never looked up
 
 _SECTION_START = re.compile(r"^##\s+Outcomes\s*$")
 _SECTION_END = re.compile(r"^#{1,2}\s")
@@ -104,12 +115,34 @@ class Queue:
         return next((o for o in self.outcomes if o.id == outcome_id), None)
 
 
+def _in_range(digits: str) -> bool:
+    significant = digits.lstrip("0")
+    return bool(significant) and len(significant) <= len(str(MAX_ISSUE))
+
+
 def numbers(text: str):
-    """The issue numbers of '#1 #2', '#1, #2' or '#1 and #2', in order; None when the text is anything else."""
+    """The issue numbers of '#1 #2', '#1, #2' or '#1 and #2', in order; None when the text is anything else
+    or a number is 0 or has more than nine digits."""
     text = (text or "").strip()
     if not _NUMBERS.match(text):
         return None
-    return [int(n) for n in re.findall(r"#(\d+)", text)]
+    found = re.findall(r"#(\d+)", text)
+    return [int(n) for n in found] if all(_in_range(n) for n in found) else None
+
+
+def _range_problem(body: str) -> str:
+    """The problem text when the rule `body` names an issue number that is 0 or has more than nine digits, else ''.
+    Only the numbers of the rule count; the free text after `hold ... until` is no issue list."""
+    for rule in (_MODE, _CHECK, _REQUIRES, _TOGETHER, _HOLD):
+        match = rule.match(body)
+        if match:
+            groups = match.groupdict()
+            listed = ((groups.get("after") or "") + " " + (groups.get("list") or ""))
+            for digits in ([groups["n"]] if groups.get("n") else []) + re.findall(r"#(\d+)", listed):
+                if not _in_range(digits):
+                    return f"issue numbers run from 1 to {MAX_ISSUE}: #{digits if len(digits) <= 12 else digits[:12] + '…'}"
+            return ""
+    return ""
 
 
 def section_lines(roadmap: str):
@@ -141,7 +174,7 @@ def section_lines(roadmap: str):
 
 
 def parse(roadmap: str):
-    """The Queue of a roadmap text, or None when it has no Outcomes section."""
+    """The Queue of a roadmap text, or None when it has no Outcomes section or the section holds no outcome heading."""
     lines = section_lines(roadmap or "")
     if lines is None:
         return None
@@ -186,11 +219,14 @@ def parse(roadmap: str):
         problem = _rule(queue, current, body, at, place)
         if problem:
             queue.problems.append(f"line {at}: {problem}")
-    return queue
+    return queue if queue.outcomes else None
 
 
 def _rule(queue, current, body, at, place):
     """Apply one list line of an outcome block; return a problem text or ''."""
+    problem = _range_problem(body)
+    if problem:
+        return problem
     match = _MODE.match(body)
     if match:
         return _set_mode(queue, int(match.group("n")), match.group("mode").lower(), None, at, place)
@@ -251,18 +287,23 @@ def _set_mode(queue, number, mode, children, at, place):
 
 def read_roadmap(repo_path, main_branch="") -> tuple:
     """(text, source) of the project's roadmap: `origin/<main>:docs/roadmap.md` as last fetched, else the
-    file in the checkout, else ('', ''). Read-only: nothing is fetched."""
-    repo = Path(repo_path or "").expanduser()
+    file in the checkout, else ('', ''). Read-only: nothing is fetched. Bytes that are not UTF-8 become
+    replacement characters (the roadmap is prose around the section), and without a checkout path no
+    file is read: an empty path is not the working directory."""
+    if not str(repo_path or "").strip():
+        return "", ""
+    repo = Path(repo_path).expanduser()
     if main_branch and repo.is_dir():
         try:
             text = subprocess.run(["git", "-C", str(repo), "show", f"origin/{main_branch}:{ROADMAP}"], check=True,
-                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL, timeout=30).stdout
             return text, f"origin/{main_branch}:{ROADMAP}"
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
             pass
     path = repo / ROADMAP
     try:
-        return path.read_text(), str(path)
+        return path.read_text(encoding="utf-8", errors="replace"), str(path)
     except OSError:
         return "", ""
 
@@ -284,7 +325,7 @@ _FIELD = re.compile(r"^(?P<open>[*_`]*)(?P<name>[A-Za-z][A-Za-z/ ]*?)[*_`]*\s*:(
 _EVIDENCE_FIELDS = {"issue/pr": "issue_pr", "candidate sha": "sha", "evidence": "evidence", "observed": "observed",
                     "blocker": "blocker", "next action": "next_action"}
 _URL = re.compile(r"https?://[^\s<>)\]]+")
-_CI_URL_PARTS = ("/actions/runs/", "/checks", "/-/pipelines/", "/-/jobs/")
+_CI_URL_PARTS = ("/actions/runs/", "/runs/", "/checks", "/-/pipelines/", "/-/jobs/")
 
 
 def _comment_body(comment) -> str:
@@ -303,8 +344,9 @@ def _evidence_head(lines):
 
 
 def _field_value(text: str) -> str:
-    """The value of a field line; `none`, `-`, `n/a` and an empty value mean nothing."""
-    if re.sub(r"[`*_\s]", "", text).lower() in ("", "-", "none", "n/a"):
+    """The value of a field line; `none`, `-`, `n/a` and an empty value mean nothing, whatever decoration or
+    trailing punctuation they carry (`n/a.`, `**none**`)."""
+    if re.sub(r"[`*_\s]", "", text).lower().rstrip(".,;:!?") in ("", "-", "none", "n/a"):
         return ""
     return text.strip()
 
@@ -323,19 +365,22 @@ def _evidence_fields(lines) -> dict:
     return found
 
 
-def _only_ci_runs(text: str) -> bool:
-    urls = _URL.findall(text)
-    return bool(urls) and all(any(part in url for part in _CI_URL_PARTS) for url in urls)
+def _is_ci_run(url: str) -> bool:
+    return any(part in url for part in _CI_URL_PARTS)
 
 
 def _why_not_passed(record: dict) -> str:
-    """Why a `passed` record is only partially evidenced, or '' when it stands."""
+    """Why a `passed` record is only partially evidenced, or '' when it stands: it needs an Observed value and an
+    Evidence with at least one URL that is not a CI run."""
     reasons = []
     if not record["observed"]:
         reasons.append("no Observed value")
+    urls = _URL.findall(record["evidence"])
     if not record["evidence"]:
         reasons.append("no Evidence")
-    elif _only_ci_runs(record["evidence"]):
+    elif not urls:
+        reasons.append("no link in the Evidence")
+    elif all(_is_ci_run(url) for url in urls):
         reasons.append("the Evidence is a CI run only: a green build is no user check")
     return "; ".join(reasons)
 
@@ -356,7 +401,7 @@ def _evidence_record(lines, status_text: str, url: str) -> dict:
 def parse_evidence(comments, outcome_id):
     """The newest evidence record for `outcome_id` among `comments` (oldest first; each a dict with "body"
     and "url", or a plain string), or None. The record holds `status` (as written), `effective` (a `passed`
-    record without an Observed value, without Evidence or with a CI run as its only evidence counts as
+    record without an Observed value, without an Evidence link or with a CI run as its only link counts as
     `partially evidenced`; so does an unknown status), `note` (why it was downgraded, else ""), the fields
     `issue_pr`, `sha`, `evidence`, `observed`, `blocker`, `next_action` ("" for none) and the comment's `url`."""
     wanted = (outcome_id or "").lower()
@@ -388,11 +433,13 @@ class _World:
     skips: dict = field(default_factory=dict)  # open member -> (kind, reason): why it cannot be worked now
 
     def state(self, number) -> str:
-        """open, closed, or unknown (not in `issues`, or missing on the host)."""
+        """open, closed, dropped (closed as not planned: never merged), or unknown (not in `issues`, or missing on the host)."""
         issue = self.issues.get(number)
         if not issue or issue.get("missing"):
             return "unknown"
-        return "open" if issue.get("state") == "open" else "closed"
+        if issue.get("state") == "open":
+            return "open"
+        return "dropped" if issue.get("dropped") else "closed"
 
     def flags(self, number) -> dict:
         return self.issues[number].get("flags") or {}
@@ -429,22 +476,26 @@ def _membership(world) -> dict:
 
 
 def _ordered_members(world, outcome) -> list:
-    """Tier first (unknown last), then the written position under the outcome (unplaced after), then number."""
+    """The issues of the outcome that were not dropped: tier first (unknown last), then the written position under
+    the outcome (unplaced after), then number."""
     def key(number):
         tier = _tier_label(world.issues[number].get("labels"), world.tiers)
         rank = world.tiers.index(tier) if tier else len(world.tiers)
         return (rank, outcome.issues.index(number) if number in outcome.issues else len(outcome.issues), number)
-    return sorted((n for n, oid in world.member_of.items() if oid == outcome.id), key=key)
+    return sorted((n for n, oid in world.member_of.items() if oid == outcome.id and world.state(n) != "dropped"), key=key)
 
 
-def _children(world, outcome_id, number) -> list:
-    """For a check issue: its children, given by `after` or all other members of its outcome; else []."""
-    if world.queue.modes.get(number, "implement") != "check":
-        return []
+def _check_children(world, number) -> list:
+    """For a check issue: its children, given by `after` or all other members of its outcome."""
     given = world.queue.children.get(number)
     if given is not None:
         return list(given)
-    return [n for n in world.order[outcome_id] if n != number]
+    return [n for n in world.order.get(world.member_of.get(number), []) if n != number]
+
+
+def _children(world, number) -> list:
+    """For a check issue: its children; else []."""
+    return _check_children(world, number) if world.queue.modes.get(number, "implement") == "check" else []
 
 
 # skip rules: each returns (kind, reason) or None; evaluate in this order, the first that applies wins
@@ -484,16 +535,18 @@ def _skip_held(world, number):
     return ("held", f"outcome held {_until(outcome.hold)}") if outcome.hold is not None else None
 
 
+_WAITING_FOR = {"open": "open", "dropped": "closed as not planned", "unknown": "unknown issue"}
+
+
 def _skip_requires(world, number):
     waiting = [(n, world.state(n)) for n in world.queue.requires.get(number, []) if world.state(n) != "closed"]
     if not waiting:
         return None
-    parts = [f"#{n} ({'open' if state == 'open' else 'unknown issue'})" for n, state in waiting]
-    return ("requires", "requires " + ", ".join(parts))
+    return ("requires", "requires " + ", ".join(f"#{n} ({_WAITING_FOR[state]})" for n, state in waiting))
 
 
 def _skip_check(world, number):
-    open_children = [n for n in _children(world, world.member_of[number], number) if world.state(n) != "closed"]
+    open_children = [n for n in _children(world, number) if world.state(n) not in ("closed", "dropped")]
     return ("check", f"integrated check waits for {_numbers_text(open_children)}") if open_children else None
 
 
@@ -540,7 +593,7 @@ def _issue_view(world, outcome, number) -> dict:
         "url": issue.get("url") or "",
         "state": world.state(number),
         "mode": world.queue.modes.get(number, "implement"),
-        "children": _children(world, outcome.id, number),
+        "children": _children(world, number),
         "requires": list(world.queue.requires.get(number, [])),
         "hold": world.queue.holds.get(number),
         "tier": _tier_label(issue.get("labels"), world.tiers),
@@ -714,8 +767,9 @@ def _label_violations(world, open_issues) -> list:
     return [{"kind": "label", "text": found[n]} for n in sorted(found)]
 
 
-def _requires_cycles(requires) -> list:
-    """Each cycle of the requires graph once, as issue numbers starting at the smallest (B -> A: B requires A)."""
+def _cycles(waits) -> list:
+    """Each cycle of a graph once, as issue numbers starting at the smallest (B -> A: B waits for A);
+    `waits` maps an issue to the issues it waits for."""
     found, done, path = [], set(), []
 
     def visit(node):
@@ -725,12 +779,12 @@ def _requires_cycles(requires) -> list:
             found.append(cycle[start:] + cycle[:start])
         elif node not in done:
             path.append(node)
-            for required in requires.get(node, ()):
-                visit(required)
+            for waited in waits.get(node, ()):
+                visit(waited)
             path.pop()
             done.add(node)
 
-    for node in sorted(requires):
+    for node in sorted(waits):
         visit(node)
     return found
 
@@ -750,9 +804,12 @@ def _requires_violations(world) -> list:
     for number in sorted(world.queue.requires):
         ahead = _started_while_required_is_open(world, number)
         for required in world.queue.requires[number]:
-            if ahead and world.state(required) != "closed":
+            if world.state(required) == "dropped":
+                if world.state(number) == "open":  # it waits for work that will never be merged: the line is wrong
+                    texts.append(f"#{number} requires #{required}, which was closed as not planned: remove #{required} from its requires line")
+            elif ahead and world.state(required) != "closed":
                 texts.append(f"#{number} requires #{required}, but #{number} {ahead} while #{required} is {world.state(required)}")
-    texts += ["requires cycle: " + " -> ".join(f"#{n}" for n in cycle + cycle[:1]) for cycle in _requires_cycles(world.queue.requires)]
+    texts += ["requires cycle: " + " -> ".join(f"#{n}" for n in cycle + cycle[:1]) for cycle in _cycles(world.queue.requires)]
     return [{"kind": "requires", "text": text} for text in texts]
 
 
@@ -781,11 +838,13 @@ def _together_violations(world) -> list:
 
 
 def _check_violations(world) -> list:
+    checks = sorted(n for n, mode in world.queue.modes.items() if mode == "check")
     texts = []
-    for number in sorted(n for n, mode in world.queue.modes.items() if mode == "check" and world.state(n) == "closed"):
-        given = world.queue.children.get(number)
-        children = list(given) if given is not None else [n for n in world.order.get(world.member_of.get(number), []) if n != number]
-        texts += [f"#{number} (check) is closed while #{n} is open" for n in children if world.state(n) == "open"]
+    for number in (n for n in checks if world.state(n) == "closed"):
+        texts += [f"#{number} (check) is closed while #{n} is open" for n in _check_children(world, number) if world.state(n) == "open"]
+    waits = {n: [child for child in _check_children(world, n) if world.queue.modes.get(child) == "check"] for n in checks}
+    texts += ["check cycle: " + " -> ".join(f"#{n}" for n in cycle + cycle[:1]) + " (each waits for the next, none can start)"
+              for cycle in _cycles(waits)]
     return [{"kind": "check", "text": text} for text in texts]
 
 
@@ -810,9 +869,9 @@ def evaluate(queue, issues, open_issues, *, label_prefix=DEFAULT_LABEL_PREFIX, t
 
     `issues`: number -> {"number", "title", "url", "state": "open"|"closed", "labels", "comments" (oldest first,
     or None), "flags" (kit-status issue_flags() plus "pr_numbers"; None when the comments could not be read),
-    "missing" (optional: the host does not know the number)}; it holds every issue that carries an outcome
-    label and every issue the section names. `open_issues`: [{"number", "title", "url", "labels"}], every open
-    issue of the project, to find the unassigned ones.
+    "dropped" (optional: closed as not planned), "missing" (optional: the host does not know the number)}; it
+    holds every issue that carries an outcome label and every issue the section names. `open_issues`:
+    [{"number", "title", "url", "labels"}], every open issue of the project, to find the unassigned ones.
 
     Returns {"source", "label_prefix", "outcomes", "next", "skipped", "unassigned", "violations"}:
     - outcomes: per outcome in work order {id, sentence, release_critical, label, hold (None, "" = until the

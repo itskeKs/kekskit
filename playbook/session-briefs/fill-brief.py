@@ -42,7 +42,9 @@ The briefs hold conditional blocks, each marker on a line of its own, no nesting
 A block may key on MERGE_BY (the project file), on ORDER or on MODE (both derived here, set for every
 command). ORDER says how the next issue is picked: `maintainer` for MERGE_BY=maintainer, else `outcomes`
 when the roadmap on origin/<MAIN_BRANCH> (else in the checkout) has an Outcomes section, else `tier`.
-MODE is the `issue --mode` value, `implement` for every other command.
+MODE is the `issue --mode` value, `implement` for every other command. `<PROJECT_FILE>`, in the outcome blocks
+and the outcome brief, is the project file's name without `.env`: what fill-brief.py and kit-status.py select
+the project by (kit-status.py takes a whole file name before a part of one), whatever PROJECT_NAME says.
 
 The marker lines are dropped and one branch stays, so with MERGE_BY=session (the default, also for a
 project file without the key), a roadmap without an Outcomes section and `--mode implement` a brief
@@ -320,7 +322,8 @@ def outcome_error(values):
     queue, source = load_queue(values)
     if queue is None:
         return (f"{values['REPO_PATH']} has no Outcomes section in docs/roadmap.md"
-                f"{f' (read {source})' if source else ''}: outcomes need one, see the docstring of {HERE / 'outcomes.py'}")
+                f"{f' (read {source})' if source else ''}: outcomes need one with at least one '### <id>: <sentence>' heading, "
+                f"see the docstring of {HERE / 'outcomes.py'}")
     if queue.outcome(values["OUTCOME"]) is None:
         known = ", ".join(o.id for o in queue.outcomes) or "none"
         return f"no outcome {values['OUTCOME']!r} in the Outcomes section of {source}; outcomes: {known}"
@@ -411,6 +414,7 @@ def main(argv=None):
     values = {**{k: DEFAULTS.get(k, TODO) for k, _ in PROJECT_KEYS}, **read_config(path)}
     values["MODE"] = getattr(args, "mode", "implement")  # derived, set for every command: blocks on MODE and ORDER always resolve
     values["ORDER"] = derive_order(values)
+    values["PROJECT_FILE"] = path.stem  # the name that selects this project in fill-brief.py and kit-status.py, whatever PROJECT_NAME says
     if args.cmd == "check":
         if merge_by_error(values):
             sys.exit(f"{path}: {merge_by_error(values)}")

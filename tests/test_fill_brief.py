@@ -242,7 +242,7 @@ class FillBriefTest(unittest.TestCase):
                 used = {a or b for a, b in re.findall(r"<([A-Z][A-Z0-9_]+)>|\{\{([A-Z][A-Z0-9_]+)\}\}", body)}
                 self.assertEqual(used - table_keys - runtime, set())
                 self.assertEqual(table_keys - used, set(), "a table row for a placeholder the brief never uses")
-                self.assertEqual({k for k in table_keys if k not in project_keys} - {"TASK", "PR_NO", "OUTCOME", "OUTCOME_LABEL"} - {"DEFAULT_BRANCH"}, set())
+                self.assertEqual({k for k in table_keys if k not in project_keys} - {"TASK", "PR_NO", "OUTCOME", "OUTCOME_LABEL", "PROJECT_FILE"} - {"DEFAULT_BRANCH"}, set())
         for key in ("INBOX_ISSUE", "INBOX_LABEL", "BUNDLE_LABEL", "TIER_1_LABEL", "TIER_2_LABEL", "TIER_3_LABEL"):
             self.assertIn(key, project_keys)
             self.assertIn(key, fb.table_keys(BRIEFS / "issue-session.md"))
@@ -275,7 +275,7 @@ class FillBriefTest(unittest.TestCase):
 
     def reference(self, kind, number, block_values=SESSION_PROJECT):
         """The brief file without the blocks that `block_values` drop, filled the way a project file fills it."""
-        values = {**fb.read_config(self.config), "TASK": f"Issue #{number}", "PR_NO": str(number)}
+        values = {**fb.read_config(self.config), "TASK": f"Issue #{number}", "PR_NO": str(number), "PROJECT_FILE": self.config.stem}
         body = without_maintainer_blocks((BRIEFS / f"{kind}-session.md").read_text(), block_values)
         for key in fb.table_keys(BRIEFS / f"{kind}-session.md"):
             body = body.replace(f"<{key}>", values[key]).replace(f"{{{{{key}}}}}", values[key])
@@ -462,6 +462,37 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("the order is the issue number", before["issue"])
         self.assertNotIn("Evidence for outcome", before["issue"])
 
+    def test_a_roadmap_that_is_not_utf8_behaves_as_without_a_section_for_every_command(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        commands = (("check", "demo"), ("issue", "demo", "7"), ("maintainer", "demo", "42"), ("triage", "demo"))
+        before = {command: self.run_script(*command).stdout for command in commands}
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "roadmap.md").write_bytes("# Roadmap \u2013 caf\xe9\n\n## Milestones\n".encode("latin-1", "replace"))
+        for command in commands:
+            self.assertEqual(self.run_script(*command).stdout, before[command], command)  # no traceback, the brief of a tier project
+        proc = self.run_script("outcome", "demo", "checkout", expect=1)
+        self.assertIn("has no Outcomes section", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        raw = "caf\xe9 notes\n\n".encode("latin-1") + ROADMAP_WITH_OUTCOMES.encode()  # a section next to a stray byte still counts
+        (self.repo / "docs" / "roadmap.md").write_bytes(raw)
+        self.assertIn("The order is the outcomes' order", self.run_script("issue", "demo", "7").stdout)
+        self.assertIn("**outcome `checkout`**", self.render_outcome())
+
+    def test_the_briefs_find_the_project_by_its_file_name_whatever_its_project_name(self):
+        self.outcomes_project()
+        self.set_key("PROJECT_NAME", "Demo Shop")  # PROJECT_NAME is a label; the file, and so what the scripts match, is demo-project.env
+        issue, outcome = self.render("issue", "7"), self.render_outcome()
+        kit = fb.read_config(self.config)["KIT_PATH"]
+        for text in (issue, outcome):
+            self.assertIn(f"python3 {kit}/playbook/session-briefs/kit-status.py demo-project --json", text)
+            self.assertIn("fill-brief.py issue demo-project <N> --mode <mode>", text)
+            self.assertNotIn("Demo Shop --", text)
+            self.assertNotIn("PROJECT_FILE", text)
+        self.assertIn("fill-brief.py triage demo-project --out", outcome)
+        self.assertTrue(outcome.startswith("## 1. Identity and task\n\nYou are the outcome session for Demo Shop ("))  # the name stays the label
+        self.assertNotIn("PROJECT_FILE", self.config.read_text())  # derived from the file name, not a key of the project file
+
     def render_outcome(self, outcome_id="checkout", *args):
         return self.run_script("outcome", "demo", outcome_id, *args).stdout
 
@@ -483,7 +514,7 @@ class FillBriefTest(unittest.TestCase):
         values = fb.read_config(self.config)
         body = (BRIEFS / "outcome-session.md").read_text().split("\n---\n", 1)[1]
         for key in fb.table_keys(BRIEFS / "outcome-session.md"):
-            value = {"OUTCOME": "checkout", "OUTCOME_LABEL": "outcome:checkout"}.get(key) or values[key]
+            value = {"OUTCOME": "checkout", "OUTCOME_LABEL": "outcome:checkout", "PROJECT_FILE": "demo-project"}.get(key) or values[key]
             body = body.replace(f"<{key}>", value).replace(f"{{{{{key}}}}}", value)
         self.assertEqual(text, body.lstrip("\n"))
         self.assertIn("**outcome `wishlist`** (label `outcome:wishlist`)", self.render_outcome("wishlist"))
@@ -507,13 +538,14 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("no outcome 'payments'", proc.stderr)
         self.assertIn("outcomes: checkout, wishlist", proc.stderr)
         self.assertEqual(proc.stdout, "")
-        for roadmap in (ROADMAP_WITHOUT_OUTCOMES, None):
+        for roadmap in (ROADMAP_WITHOUT_OUTCOMES, "# Roadmap\n\n## Outcomes\n\nOnly prose, no outcome heading.\n", None):
             if roadmap:
                 self.write_roadmap(roadmap)
             else:
                 (self.repo / "docs" / "roadmap.md").unlink()
             proc = self.run_script("outcome", "demo", "checkout", expect=1)
             self.assertIn("has no Outcomes section in docs/roadmap.md", proc.stderr)
+            self.assertIn("at least one '### <id>: <sentence>' heading", proc.stderr)
         self.write_roadmap(ROADMAP_WITH_OUTCOMES)
         self.set_key("MERGE_BY", "maintainer")
         proc = self.run_script("outcome", "demo", "checkout", expect=1)

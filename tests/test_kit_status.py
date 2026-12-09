@@ -287,6 +287,23 @@ class IntakeTest(unittest.TestCase):
         self.assertIn("inbox #34: 1 open line", ks.intake_lines(one))
         self.assertNotIn("lines", ks.intake_lines(one)[1])
 
+    def test_a_name_that_is_a_whole_file_name_selects_that_project_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            briefs = Path(tmp) / "briefs"
+            briefs.mkdir()
+            for stem, name in (("shop", "Shop"), ("shop-site", "Shop website"), ("shopping", "kitshopping"), ("billing", "billing")):
+                (briefs / f"{stem}.env").write_text(f"PROJECT_NAME={name}\nREPO=acme/{stem}\n")
+            stems = lambda *names: [p.stem for p in ks.load_projects(Path(tmp), names)]
+            self.assertEqual(stems("shop"), ["shop"])  # not shop-site, not shopping: the file name is the exact one
+            self.assertEqual(stems("SHOP"), ["shop"])
+            self.assertEqual(stems("shop-site"), ["shop-site"])
+            self.assertEqual(stems("shop", "billing"), ["billing", "shop"])
+            self.assertEqual(stems("sho"), ["shop-site", "shop", "shopping"])  # a part of a name still matches by part
+            self.assertEqual(stems("shop-", "bill"), ["billing", "shop-site"])
+            self.assertEqual(stems("shop", "shop-site"), ["shop-site", "shop"])
+            self.assertEqual(stems("Shop website"), [])  # PROJECT_NAME is not what is matched
+            self.assertEqual(stems("nothing"), [])
+
     def test_load_projects_filters_by_file_name_and_honors_config_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             briefs = Path(tmp) / "briefs"
@@ -513,7 +530,7 @@ class OutcomeConfigTest(unittest.TestCase):
     def test_named_issues_are_every_number_the_section_mentions(self):
         queue = ks.outcomes.parse(ROADMAP + "- #20 check after #21 #22\n- ship together #30 #31\n- hold #40\n")
         self.assertEqual(ks.named_issues(queue), {11, 12, 15, 20, 21, 22, 30, 31, 40})
-        self.assertEqual(ks.named_issues(ks.outcomes.parse("## Outcomes\n")), set())
+        self.assertEqual(ks.named_issues(ks.outcomes.parse("## Outcomes\n### checkout: x\n")), set())
 
     def test_states_are_open_or_closed_on_both_hosts(self):
         self.assertEqual([ks.normalize_state(s) for s in ("OPEN", "opened", "CLOSED", "closed", "", None)],
@@ -660,6 +677,24 @@ class FakeOutcomeHost:
         if ("notes", number) in self.fail:
             raise ks.ToolError("glab: 500")
         return self.notes[number]
+
+
+class DroppedIssueTest(unittest.TestCase):
+    RAW = {"number": 7, "title": "Gift wrap", "url": "https://h/i/7", "labels": [], "comments": []}
+
+    def test_github_marks_an_issue_closed_as_not_planned_as_dropped_and_no_other(self):
+        self.assertIn("stateReason", ks.GitHub.OUTCOME_FIELDS.split(","))
+        host = ks.GitHub(ks.project_from_env({"REPO": "a/b"}, "demo"))
+        for state, reason, dropped in (("CLOSED", "NOT_PLANNED", True), ("CLOSED", "not_planned", True), ("CLOSED", "COMPLETED", False),
+                                       ("CLOSED", "", False), ("CLOSED", None, False), ("OPEN", "REOPENED", False), ("OPEN", "NOT_PLANNED", False)):
+            found = host._outcome_issue({**self.RAW, "state": state, "stateReason": reason})
+            self.assertEqual((found["state"], found["dropped"]), (ks.normalize_state(state), dropped), (state, reason))
+        self.assertFalse(host._outcome_issue({**self.RAW, "state": "CLOSED"})["dropped"])  # an older answer without the field
+
+    def test_gitlab_has_no_close_reason_so_a_closed_issue_stays_merged(self):
+        found = ks.GitLab._outcome_issue({"iid": 7, "title": "Gift wrap", "web_url": "https://h/i/7", "state": "closed", "labels": [], "user_notes_count": 0})
+        self.assertEqual(found["state"], "closed")
+        self.assertFalse(found.get("dropped", False))
 
 
 class OutcomeFetchTest(unittest.TestCase):
@@ -823,8 +858,8 @@ DATA = {{
     "issue": [
       {{"number": 10, "title": "Receipt page", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}],
         "url": "https://gh/issues/10", "comments": [comment("Questions before implementation. Which currency is shown?", 20)]}},
-      {{"number": 11, "title": "Cart totals", "state": "CLOSED", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}],
-        "url": "https://gh/issues/11",
+      {{"number": 11, "title": "Cart totals", "state": "CLOSED", "stateReason": "COMPLETED",
+        "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}], "url": "https://gh/issues/11",
         "comments": [comment("Evidence for outcome checkout: passed\\n- Issue/PR: #11 / PR #41\\n- Candidate SHA: 1a2b3c4\\n"
                              "- Evidence: https://gh/issues/11#issuecomment-5\\n- Observed: the cart shows Total 12.50\\n"
                              "- Blocker: none\\n- Next action: none", 90)]}},
@@ -833,6 +868,8 @@ DATA = {{
       {{"number": 13, "title": "Payment provider", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:2"}}],
         "url": "https://gh/issues/13", "comments": []}},
       {{"number": 16, "title": "Currency table", "state": "CLOSED", "labels": [], "url": "https://gh/issues/16", "comments": []}},
+      {{"number": 17, "title": "Gift wrap", "state": "CLOSED", "stateReason": "NOT_PLANNED", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:2"}}],
+        "url": "https://gh/issues/17", "comments": []}},
       {{"number": 20, "title": "Save an item", "state": "OPEN", "labels": [{{"name": "outcome:wishlist"}}, {{"name": "tier:3"}}],
         "url": "https://gh/issues/20", "comments": []}},
       {{"number": 21, "title": "Share a wishlist", "state": "OPEN", "labels": [{{"name": "outcome:wishlist"}}],
@@ -1349,7 +1386,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual([(o["id"], o["status"], o["next_action"]) for o in view["outcomes"]],
                          [("checkout", "partially evidenced", "#13 implement"), ("wishlist", "not started", "#20 implement"), ("tracking", "passed", "none")])
         checkout = {i["number"]: i for i in view["outcomes"][0]["issues"]}
-        self.assertEqual(list(checkout), [10, 11, 12, 13])  # tier first, then the written order
+        self.assertEqual(list(checkout), [10, 11, 12, 13])  # tier first, then the written order; #17 was closed as not planned and is no issue of it
         self.assertEqual((checkout[10]["mode"], checkout[10]["skip"]), ("reconcile", "open owner question"))
         self.assertEqual((checkout[11]["state"], checkout[11]["evidence"]["effective"]), ("closed", "passed"))
         self.assertEqual((checkout[12]["requires"], checkout[12]["skip"]), ([13, 16], "requires #13 (open)"))  # #16 is closed: found by its number
@@ -1367,9 +1404,19 @@ class EndToEndTest(unittest.TestCase):
         calls = self.calls()
         listed = sorted(call.split("--label ")[1].split()[0] for call in calls if "--label" in call)
         self.assertEqual(listed, ["outcome:checkout", "outcome:tracking", "outcome:wishlist"])
-        self.assertTrue(all("--state all" in call and "--json number,title,state,labels,url,comments" in call for call in calls if "--label" in call))
+        self.assertTrue(all("--state all" in call and "--json number,title,state,labels,url,comments,stateReason" in call
+                            for call in calls if "--label" in call))  # the close reason comes with the same call
         self.assertEqual(sorted(call.split()[2] for call in calls if call.startswith("issue view")), ["16", "99"])  # named, not labelled
         self.assertEqual(sum("--state open --limit 1000 --json number,title,labels,url" in call for call in calls), 1)
+
+    def test_a_project_whose_file_name_is_part_of_another_is_selected_alone(self):
+        site = f"PROJECT_NAME=kitshopsite\nREPO=acme/shopsite\nHOST_CLI=gh\nHOST_PR_ABBR=PR\nREPO_PATH={self.base / 'shop-site'}\nMAIN_BRANCH=main\nMILESTONE=none\n"
+        (self.base / "config" / "briefs" / "shop-site.env").write_text(site)
+        self.assertEqual([p["name"] for p in self.document("shop")["projects"]], ["kitshop"])  # `projects[0]` of a brief is this project
+        self.assertEqual([p["name"] for p in self.document("shop-site")["projects"]], ["kitshopsite"])
+        inside = json.loads(self.run_script("--json", cwd=self.shop).stdout)  # no argument: the project of the checkout
+        self.assertEqual([p["name"] for p in inside["projects"]], ["kitshop"])
+        self.assertEqual([p["name"] for p in self.document("sho")["projects"]], ["kitshopsite", "kitshop"])  # a part of a name still matches by part
 
     def test_the_script_finds_outcomes_py_from_any_working_directory(self):
         elsewhere = self.base / "elsewhere"
@@ -1437,6 +1484,25 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual([(i["number"], i["reason"]) for i in view["unassigned"]], [(4, "no outcome label")])
         self.assertEqual(view["violations"], [{"kind": "format", "text": "#9 named in the Outcomes section does not exist"}])  # glab answered 404
         self.assertEqual([i["kind"] for i in self.document("glo")["needs_you"]], ["blocked", "rule", "unassigned", "chain_ended"])
+
+    def test_a_roadmap_that_is_not_utf8_is_no_error_and_a_section_in_it_still_counts(self):
+        plain = self.document("demo")["projects"][0]
+        (self.demo / "docs").mkdir()
+        (self.demo / "docs" / "roadmap.md").write_bytes("# Roadmap of the caf\xe9\n".encode("latin-1"))
+        again = self.document("demo")["projects"][0]
+        self.assertEqual((again["errors"], "outcomes" in again), (plain["errors"], False))  # as without the file
+        self.assertNotIn("Outcomes", self.run_script("demo").stdout)
+        (self.glo / "docs" / "roadmap.md").write_bytes("Caf\xe9 notes\n\n".encode("latin-1") + GLO_ROADMAP.encode())
+        project = self.document("glo")["projects"][0]
+        self.assertEqual(project["errors"], [])
+        self.assertEqual(project["outcomes"]["next"]["number"], 3)
+
+    def test_a_project_file_without_a_checkout_path_reads_no_roadmap_from_the_working_directory(self):
+        (self.base / "config" / "briefs" / "norepo.env").write_text("PROJECT_NAME=kitnorepo\nREPO=acme/shop\nHOST_CLI=gh\nHOST_PR_ABBR=PR\n"
+                                                                    "REPO_PATH=\nMAIN_BRANCH=main\nMILESTONE=none\n")
+        self.assertTrue((self.shop / "docs" / "roadmap.md").exists())
+        project = json.loads(self.run_script("--json", "norepo", cwd=self.shop).stdout)["projects"][0]
+        self.assertNotIn("outcomes", project)
 
     def test_a_failed_outcome_call_is_an_error_line_and_leaves_only_the_outcome_view_out(self):
         project = self.outcome_project(env={**self.env, "FAKE_FAIL": "--label outcome:wishlist"})

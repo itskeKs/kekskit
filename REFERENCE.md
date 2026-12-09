@@ -246,7 +246,9 @@ what a user can do afterwards. The reason and the way of working are in
 [workflow.md](playbook/workflow.md) ("Working by outcomes"); this part is the technical contract.
 Everything here applies to `MERGE_BY=session` only. With `MERGE_BY=maintainer` the section is
 ignored, there is no outcome view, and `/kit outcome` and `/kit queue` refuse. A project without the
-section behaves exactly as before.
+section behaves exactly as before; so does one whose section holds no `### <id>:` heading (prose
+under the title, an empty section), and one whose roadmap is not valid UTF-8 (bad bytes are read as
+replacement characters, never as an error).
 
 ### The section
 
@@ -284,7 +286,8 @@ parses it and never writes anything. One rule per line:
   its line in a normal change to the roadmap; no session does.
 - A line that names an issue first (mode, requires, hold) places that issue under the outcome it
   stands in. Prose, blank lines, HTML comments and fenced code are ignored; any other list line is a
-  format problem and is reported as a violation of kind `format`. The section ends at the next
+  format problem and is reported as a violation of kind `format`, and so is an issue number that is
+  `#0` or has more than nine digits (it is never looked up on the host). The section ends at the next
   heading of level 1 or 2.
 
 Which outcome an issue belongs to is its label `<OUTCOME_LABEL_PREFIX><id>` (default `outcome:`, so
@@ -295,7 +298,7 @@ is reported. Issues with the inbox label are exempt. `/kit queue` drafts the sec
 ### Evidence
 
 An outcome is done when its issues are closed and a user check has passed for each, so the evidence
-is recorded per issue, as one comment on the issue (or its PR), never as a file in the repository.
+is recorded per issue, as one comment on the issue, never as a file in the repository.
 The newest record for an outcome id on an issue counts:
 
 ```text
@@ -310,17 +313,30 @@ Evidence for outcome checkout: passed
 
 The first non-empty line is `Evidence for outcome <id>: <status>` (markdown decoration in front and
 the case are tolerated), with the status one of `passed`, `failed`, `partially evidenced` and
-`blocked`. The field lines are `- <Field>: <value>`; `none`, `-`, `n/a` or nothing means empty. A
-`passed` record without an Observed value, without an Evidence link, or whose Evidence is only a CI
-run (a URL containing `/actions/runs/`, `/checks`, `/-/pipelines/` or `/-/jobs/`) counts as
-`partially evidenced`: a green build is no user check. An issue without a user check still gets a
-record, with Observed "no user-visible change" and the merged PR as Evidence.
+`blocked`. The field lines are `- <Field>: <value>`; `none`, `-`, `n/a` or nothing means empty, also
+with a full stop or other closing punctuation after it (`n/a.`). A `passed` record counts as
+`partially evidenced` unless it has an Observed value and its Evidence holds at least one URL
+(`http://` or `https://`) that is not a CI run. So it is partial without an Observed value, with an
+Evidence that is empty or has no URL (`CI green on abc123`, "the owner confirmed"), and with
+Evidence that holds only CI runs: a green build is no user check. A CI run is a URL containing
+`/actions/runs/`, `/runs/` (GitHub check runs), `/checks`, `/-/pipelines/` or `/-/jobs/`; the code
+knows no other CI system, whose build URL counts as a link. An issue without a user check still gets
+a record, with Observed "no user-visible change" and the merged PR as Evidence. Only comments on the
+issue itself are read, not those of its PR.
 
 The status of an outcome is computed, first match wins: `failed` when the latest record of a member
 issue is failed; `blocked` when a member's latest record is blocked, the outcome is held, or it has
 open members none of which can be worked and at least one is blocked, waits for an owner answer or
 is held; `passed` when it has members, all closed, all with effective evidence `passed`;
 `partially evidenced` when some member has a record; otherwise `not started`.
+
+An issue closed as not planned is *dropped*: it never counts as merged, and the outcome ignores it
+(it is no member for the status, the evidence or the children of a check). GitHub reports the close
+reason (`stateReason`, in the same call that lists the issues, so the number of calls does not
+change). A requirement on a dropped issue is not satisfied: the dependent waits and a violation of
+kind `requires` asks the owner to remove it from the line. A dropped issue does not make a
+ship-together group partly merged. GitLab has no close reason, so there every closed issue counts
+as merged, as before; the owner removes a dropped issue's label and lines by hand.
 
 ### The pick
 
@@ -347,10 +363,11 @@ candidate before the pick is listed with its reason, and with no pick the reason
 
 `violations` lists what the section and the tracker contradict, each with a kind: `format`,
 `label` (an issue placed under one outcome but labelled for another or for none, or two labels),
-`requires` (an issue closed or started while what it requires is open; a cycle), `ship_together` (a
-group half merged, which means no release until it is complete), `check` (a check closed while a
-child is open) and `order` (a release-critical outcome after one that is not, or an outcome before
-one that it needs). `kit-status.py` shows them under "Needs you" as the kind `rule`, and the
+`requires` (an issue closed or started while what it requires is open; a cycle; a requirement closed
+as not planned), `ship_together` (a group half merged, which means no release until it is
+complete), `check` (a check closed while a child is open; checks that wait for each other, such as
+two plain `check` lines in one outcome, which nothing could start) and `order` (a release-critical
+outcome after one that is not, or an outcome before one that it needs). `kit-status.py` shows them under "Needs you" as the kind `rule`, and the
 unassigned issues as the kind `unassigned`.
 
 ### Commands and sessions
@@ -368,6 +385,14 @@ one outcome with one fresh subagent per task (build, review, acceptance run), me
 the other under the merge lock, posts the evidence records, and ends when the outcome is `passed` or
 nothing in it can be worked. The chain of issue sessions keeps working in the same project; its
 sessions pick through the same view.
+
+The outcome session is the one exception to "a session has exactly one task: one issue": its task is
+one outcome, and inside it every build, review round and acceptance run is a fresh subagent. The
+rule says so in `kit/common/AGENTS.md` ("Context economy") and in [workflow.md](playbook/workflow.md)
+("One session, one task"); a project bootstrapped before adds the exception to the same paragraph of
+its own `AGENTS.md`. The briefs name the project to the scripts by its file name in
+`~/.config/project-kit/briefs/`, `<PROJECT_FILE>`, and `kit-status.py <name>` takes a whole file
+name before a part of one, so `shop` is `shop.env` and not `shop-site.env`.
 
 ## Working with Codex
 

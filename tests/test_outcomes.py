@@ -3,6 +3,7 @@ small fixtures; read_roadmap runs against throwaway local git repositories (a ba
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,15 @@ class ParseHeadingsTest(unittest.TestCase):
         self.assertIsNone(oc.parse(PROSE + "## Milestones\n\n- #11 requires #12\n"))
         self.assertIsNone(oc.parse("### checkout: not in a section\n"))
 
+    def test_a_section_without_an_outcome_heading_means_no_queue(self):
+        # a prose section that happens to be called Outcomes, an empty one and one with only malformed headings
+        self.assertIsNone(oc.parse("## Outcomes\n"))
+        self.assertIsNone(oc.parse(PROSE + "## Outcomes\n\n## Later\n\n### checkout: after the section\n"))
+        self.assertIsNone(oc.parse(PROSE + "## Outcomes\n\nWhat we want to achieve, in prose.\n\n- more users\n- fewer bugs\n"))
+        self.assertIsNone(oc.parse(PROSE + "## Outcomes\n\n### Customer impact\n\nProse under a heading.\n"))
+        self.assertIsNone(oc.parse(PROSE + "## Outcomes\n\n<!-- ### checkout: commented out -->\n\n```\n### checkout: fenced\n```\n"))
+        self.assertIsNotNone(oc.parse(PROSE + "## Outcomes\n\n### checkout: One heading is enough.\n"))
+
     def test_headings_give_ids_sentences_and_the_work_order(self):
         queue = parse("""
             ### checkout: A customer pays for the cart by card and receives a receipt.
@@ -69,11 +79,13 @@ class ParseHeadingsTest(unittest.TestCase):
 
     def test_a_bad_heading_is_a_problem_and_its_rules_are_outside_an_outcome(self):
         queue = parse("""
-            ### Checkout: capital letters are no id
+            ### checkout: A customer pays.
+
+            ### Wishlist: capital letters are no id
 
             - #12 reconcile
         """)
-        self.assertEqual(queue.outcomes, [])
+        self.assertEqual([o.id for o in queue.outcomes], ["checkout"])
         self.assertEqual(len(queue.problems), 2)
         self.assertIn("an outcome heading is '### <id>: <sentence>'", queue.problems[0])
         self.assertIn("rule outside an outcome: #12 reconcile", queue.problems[1])
@@ -255,6 +267,50 @@ class ParseRulesTest(unittest.TestCase):
         self.assertIsNone(oc.numbers("#1 or #2"))
         self.assertIsNone(oc.numbers(""))
         self.assertIsNone(oc.numbers(None))
+        self.assertEqual(oc.numbers("#999999999"), [999999999])
+
+    def test_issue_numbers_run_from_one_to_nine_digits(self):
+        self.assertIsNone(oc.numbers("#0"))
+        self.assertIsNone(oc.numbers("#1 #000"))
+        self.assertIsNone(oc.numbers("#1000000000"))
+        self.assertIsNone(oc.numbers("#" + "9" * 5000))  # more digits than int() converts: no exception
+
+    def test_a_number_out_of_range_is_a_format_problem_in_every_rule(self):
+        huge = "9" * 5000
+        queue = parse(f"""
+            ### checkout: A customer pays.
+            - #0 reconcile
+            - #12 requires #0
+            - #12 requires #{huge}
+            - #{huge} check
+            - #13 check after #1000000000
+            - ship together #14 #0
+            - hold #0 until later
+            - hold #15 #1000000000
+            - #16 requires #17
+            - hold #18 until #{huge} is closed
+        """)
+        self.assertEqual(queue.modes, {})
+        self.assertEqual(queue.requires, {16: [17]})
+        self.assertEqual(queue.together, [])
+        self.assertEqual(queue.holds, {18: f"#{huge} is closed"})  # a condition is free text
+        self.assertEqual(len(queue.problems), 8)
+        for problem in queue.problems:
+            self.assertRegex(problem, r"^line \d+: issue numbers run from 1 to 999999999: ")
+        self.assertIn("line 8: issue numbers run from 1 to 999999999: #0", queue.problems[0])
+        self.assertEqual(queue.placed, {16: "checkout", 18: "checkout"})  # nothing out of range is placed or looked up
+        self.assertEqual(queue.outcome("checkout").issues, [16, 18])
+
+    def test_a_number_out_of_range_never_reaches_the_host_lookup(self):
+        queue = parse("""
+            ### checkout: A customer pays.
+            - #0 reconcile
+            - #12 requires #1000000000
+        """)
+        violations = oc.evaluate(queue, {}, [])["violations"]
+        self.assertEqual(violations, [
+            {"kind": "format", "text": "line 8: issue numbers run from 1 to 999999999: #0"},
+            {"kind": "format", "text": "line 9: issue numbers run from 1 to 999999999: #1000000000"}])
 
 
 # --- reading the roadmap -----------------------------------------------------------------------------------
@@ -324,6 +380,41 @@ class ReadRoadmapTest(unittest.TestCase):
         work = self.repo("plain", "# Roadmap\n\n## Milestones\n")
         self.assertEqual(oc.load(work, "main")[0], None)
 
+    def test_a_roadmap_that_is_not_utf8_is_read_with_replacement_characters(self):
+        legacy = "# Roadmap – caf\xe9\n\n## Outcomes\n\n### checkout: A customer pays at the caf\xe9.\n\n- #12 reconcile\n".encode("latin-1", "replace")
+        plain = "# Roadmap – caf\xe9\n\n## Milestones\n".encode("latin-1", "replace")
+        self.assertRaises(UnicodeDecodeError, legacy.decode, "utf-8")
+        for name, raw, outcomes in (("legacy", legacy, ["checkout"]), ("plain", plain, None)):
+            work = self.repo(name, None, push=True)
+            (work / "docs").mkdir()
+            (work / oc.ROADMAP).write_bytes(raw)
+            for branch in ("", "main"):  # the file of the checkout, then origin/main once the file is pushed
+                text, source = oc.read_roadmap(work, branch)
+                self.assertEqual(source, str(work / oc.ROADMAP))
+                queue, _ = oc.load(work, branch)
+                self.assertEqual(None if queue is None else [o.id for o in queue.outcomes], outcomes)
+            git("add", ".", cwd=work)
+            git("commit", "-q", "-m", "roadmap", cwd=work)
+            git("push", "-q", "origin", "main", cwd=work)
+            text, source = oc.read_roadmap(work, "main")
+            self.assertEqual(source, f"origin/main:{oc.ROADMAP}")
+            self.assertIn("�", text)
+            queue, _ = oc.load(work, "main")
+            self.assertEqual(None if queue is None else [o.id for o in queue.outcomes], outcomes)
+
+    def test_an_empty_repo_path_reads_no_roadmap_from_the_working_directory(self):
+        here = self.base / "cwd"
+        (here / "docs").mkdir(parents=True)
+        (here / oc.ROADMAP).write_text("## Outcomes\n### checkout: Read from the working directory.\n")
+        before = os.getcwd()
+        os.chdir(here)
+        self.addCleanup(os.chdir, before)
+        for empty in ("", None, "  "):
+            self.assertEqual(oc.read_roadmap(empty, "main"), ("", ""), repr(empty))
+            self.assertEqual(oc.read_roadmap(empty, ""), ("", ""), repr(empty))
+            self.assertEqual(oc.load(empty, "main"), (None, ""), repr(empty))
+        self.assertIsNotNone(oc.load(here, "")[0])  # an explicit path still reads it
+
 
 # --- evidence ---------------------------------------------------------------------------------------------
 
@@ -389,10 +480,16 @@ class ParseEvidenceTest(unittest.TestCase):
             self.assertEqual((record["status"], record["effective"], record["note"]), (status, status, ""))
 
     def test_passed_without_an_observed_value_is_partially_evidenced(self):
-        for observed in (None, "none", ""):
+        for observed in (None, "none", "", "n/a.", "N/A.", "None.", "-", "-.", "**none**.", "`n/a`;", "none!"):
             record = oc.parse_evidence([evidence(observed=observed)], "checkout")
-            self.assertEqual((record["status"], record["effective"]), ("passed", "partially evidenced"))
-            self.assertEqual(record["note"], "no Observed value")
+            self.assertEqual((record["status"], record["effective"]), ("passed", "partially evidenced"), observed)
+            self.assertEqual(record["note"], "no Observed value", observed)
+            self.assertEqual(record["observed"], "", observed)
+
+    def test_trailing_punctuation_is_no_value_but_a_real_value_keeps_its_punctuation(self):
+        record = oc.parse_evidence([evidence(observed="the receipt shows Total 12.50.", blocker="none.", next_action="n/a.")], "checkout")
+        self.assertEqual((record["effective"], record["observed"]), ("passed", "the receipt shows Total 12.50."))
+        self.assertEqual((record["blocker"], record["next_action"]), ("", ""))
 
     def test_passed_without_evidence_is_partially_evidenced(self):
         record = oc.parse_evidence([evidence(evidence="n/a")], "checkout")
@@ -400,22 +497,34 @@ class ParseEvidenceTest(unittest.TestCase):
 
     def test_passed_with_only_a_ci_run_is_partially_evidenced(self):
         for url in (CI_RUN, "https://github.example.test/acme/shop/pull/41/checks",
-                    "https://git.example.test/acme/shop/-/pipelines/7", "https://git.example.test/acme/shop/-/jobs/9"):
+                    "https://git.example.test/acme/shop/-/pipelines/7", "https://git.example.test/acme/shop/-/jobs/9",
+                    "https://github.com/acme/shop/runs/123", "https://github.com/acme/shop/runs/123?check_suite_focus=true",
+                    f"{CI_RUN} https://github.com/acme/shop/runs/123"):
             record = oc.parse_evidence([evidence(evidence=url)], "checkout")
             self.assertEqual(record["effective"], "partially evidenced", url)
             self.assertIn("a green build is no user check", record["note"])
+
+    def test_passed_without_a_link_in_the_evidence_is_partially_evidenced(self):
+        for words in ("CI green on abc123", "the owner confirmed in the review call", "see the comment above", "abc123/runs/9"):
+            record = oc.parse_evidence([evidence(evidence=words)], "checkout")
+            self.assertEqual((record["status"], record["effective"]), ("passed", "partially evidenced"), words)
+            self.assertEqual(record["note"], "no link in the Evidence", words)
+
+    def test_a_link_in_words_stands_when_it_is_not_a_ci_run(self):
+        for text in (f"the owner confirmed, see {ACCEPTANCE}", f"{ACCEPTANCE}.", f"<{ACCEPTANCE}>", f"[acceptance run]({ACCEPTANCE})",
+                     "https://github.example.test/acme/shop/pull/41", "https://x.test/acceptance/report-7"):
+            record = oc.parse_evidence([evidence(evidence=text)], "checkout")
+            self.assertEqual((record["effective"], record["note"]), ("passed", ""), text)
 
     def test_a_ci_run_next_to_a_real_link_stands(self):
         record = oc.parse_evidence([evidence(evidence=f"{CI_RUN} and {ACCEPTANCE}")], "checkout")
         self.assertEqual((record["effective"], record["note"]), ("passed", ""))
 
-    def test_evidence_in_words_is_not_a_ci_run(self):
-        record = oc.parse_evidence([evidence(evidence="the owner confirmed in the review call")], "checkout")
-        self.assertEqual(record["effective"], "passed")
-
     def test_several_reasons_are_all_named(self):
         record = oc.parse_evidence([evidence(observed=None, evidence=CI_RUN)], "checkout")
         self.assertEqual(record["note"], "no Observed value; the Evidence is a CI run only: a green build is no user check")
+        record = oc.parse_evidence([evidence(observed="n/a.", evidence="CI green")], "checkout")
+        self.assertEqual(record["note"], "no Observed value; no link in the Evidence")
 
     def test_an_issue_without_a_user_check_still_passes(self):
         record = oc.parse_evidence([evidence(observed="no user-visible change", evidence="https://x.test/pull/41")], "checkout")
@@ -457,9 +566,10 @@ QUIET = {"pr": False, "pr_numbers": [], "blocked": False, "question": False, "in
 
 
 def make(number, outcome="checkout", state="open", tier=None, labels=None, comments=None, flags=None, unchecked=False,
-         missing=False, title=None):
+         missing=False, title=None, dropped=False):
     """One issue as the host reports it. Open issues get quiet flags; `flags` overrides single keys,
-    `unchecked` means the comments could not be read. `comments` may hold evidence texts."""
+    `unchecked` means the comments could not be read, `dropped` that it was closed as not planned.
+    `comments` may hold evidence texts."""
     label_list = list(labels) if labels is not None else ([f"outcome:{outcome}"] if outcome else [])
     if tier:
         label_list.append(tier)
@@ -467,6 +577,8 @@ def make(number, outcome="checkout", state="open", tier=None, labels=None, comme
     issue = {"number": number, "title": title or f"Issue {number}", "url": f"https://x.test/issues/{number}",
              "state": state, "labels": label_list, "comments": [c(t) if isinstance(t, str) else t for t in comments or []],
              "flags": issue_flags}
+    if dropped:
+        issue.update(state="closed", dropped=True, flags=None)
     if missing:
         issue.update(missing=True, state="", labels=[], comments=None, flags=None)
     return issue
@@ -722,6 +834,77 @@ class RequiresTest(unittest.TestCase):
         result = run(self.BODY, make(23, "wishlist"))  # #40 was never looked up
         self.assertEqual(item_of(result, 23)["skip"], "requires #40 (unknown issue)")
         self.assertEqual([v for v in result["violations"] if "does not exist" in v["text"]], [])
+
+
+class DroppedTest(unittest.TestCase):
+    """An issue the host reports as closed as not planned was never merged: the work it asked for does not exist."""
+
+    BODY = """
+        ### checkout: A customer pays.
+        - #12 requires #11
+        - #13 check after #11 #12
+        - ship together #14 #15
+    """
+
+    def test_a_dropped_issue_does_not_satisfy_requires_and_names_the_line_to_fix(self):
+        result = run(self.BODY, make(11, dropped=True), make(12))
+        self.assertEqual(item_of(result, 12)["skip"], "requires #11 (closed as not planned)")
+        self.assertEqual([v["text"] for v in result["violations"] if v["kind"] == "requires"],
+                         ["#12 requires #11, which was closed as not planned: remove #11 from its requires line"])
+        done_instead = run(self.BODY, make(11), make(12))  # an open one is the ordinary wait, no violation
+        self.assertEqual(item_of(done_instead, 12)["skip"], "requires #11 (open)")
+        self.assertEqual([v for v in done_instead["violations"] if v["kind"] == "requires"], [])
+        merged = run(self.BODY, make(11, state="closed"), make(12))  # closed as completed satisfies it
+        self.assertIsNone(item_of(merged, 12)["skip"])
+        self.assertEqual([v for v in merged["violations"] if v["kind"] == "requires"], [])
+
+    def test_a_required_dropped_issue_is_named_once_and_only_while_the_dependent_waits(self):
+        body = "### checkout: A customer pays.\n- #12 requires #11 #15\n- #16 requires #11"
+        result = run(body, make(11, dropped=True), make(12, flags={"pr": True, "pr_numbers": [41]}), make(15), make(16, state="closed"))
+        self.assertEqual([v["text"] for v in result["violations"] if v["kind"] == "requires"],
+                         ["#12 requires #11, which was closed as not planned: remove #11 from its requires line",
+                          "#12 requires #15, but #12 has a PR while #15 is open"])  # nothing is due for the closed #16
+
+    def test_a_dropped_issue_is_ignored_for_the_outcome(self):
+        result = run(ONE, make(11, dropped=True, comments=[evidence(status="failed", next_action="fix it")]), done(12))
+        self.assertEqual(numbers_of(result, "checkout"), [12])
+        self.assertEqual(outcome_of(result, "checkout")["status"], "passed")
+        self.assertIsNone(result["next"])
+        self.assertEqual(result["skipped"], [])
+        alone = run(ONE, make(11, dropped=True))
+        self.assertEqual((numbers_of(alone, "checkout"), outcome_of(alone, "checkout")["status"]), ([], "not started"))
+        self.assertEqual(alone["unassigned"], [])
+
+    def test_a_dropped_child_does_not_hold_a_check_back(self):
+        result = run(self.BODY, make(11, dropped=True), make(12, state="closed"), make(13))
+        self.assertIsNone(item_of(result, 13)["skip"])
+        implicit = run("### checkout: A customer pays.\n- #13 check", make(11, dropped=True), make(12, state="closed"), make(13))
+        self.assertIsNone(item_of(implicit, 13)["skip"])
+        self.assertEqual(item_of(implicit, 13)["children"], [12])
+        open_child = run(self.BODY, make(11, dropped=True), make(12), make(13))
+        self.assertEqual(item_of(open_child, 13)["skip"], "integrated check waits for #12")
+
+    def test_a_dropped_member_does_not_make_a_ship_together_group_partly_merged(self):
+        result = run(self.BODY, make(14, dropped=True), make(15), make(11, state="closed"), make(12, state="closed"))
+        self.assertEqual([v for v in result["violations"] if v["kind"] == "ship_together"], [])
+        self.assertIsNone(item_of(result, 15)["skip"])
+        self.assertEqual(result["next"]["reason"], "first workable issue of the first unfinished outcome")
+        merged = run(self.BODY, make(14, state="closed"), make(15), make(11, state="closed"), make(12, state="closed"))
+        self.assertEqual([v["kind"] for v in merged["violations"]], ["ship_together"])  # closed as completed is merged
+        self.assertEqual(merged["next"]["reason"], "finishes ship-together group #14 #15")
+
+    def test_a_dropped_partner_does_not_hold_the_group_back(self):
+        body = "### checkout: A customer pays.\n- ship together #14 #15\n- hold #14"
+        result = run(body, make(14, dropped=True), make(15))
+        self.assertIsNone(item_of(result, 15)["skip"])
+
+    def test_unplanned_and_unknown_requirements_read_differently(self):
+        result = run(self.BODY, make(11, missing=True), make(12))
+        self.assertEqual(item_of(result, 12)["skip"], "requires #11 (unknown issue)")
+
+    def test_the_result_with_a_dropped_issue_survives_json(self):
+        result = run(self.BODY, make(11, dropped=True), make(12), make(13))
+        self.assertEqual(json.loads(json.dumps(result)), result)
 
 
 class HoldTest(unittest.TestCase):
@@ -1074,6 +1257,45 @@ class ViolationTest(unittest.TestCase):
             "#40 named in the Outcomes section does not exist",
             "#41 named in the Outcomes section does not exist",
             "#42 named in the Outcomes section does not exist"])
+
+    def test_two_plain_checks_in_one_outcome_wait_for_each_other(self):
+        result = run("### checkout: A customer pays.\n- #1 check\n- #2 check", make(1), make(2), make(3))
+        self.assertEqual(self.kinds(result, "check"), ["check cycle: #1 -> #2 -> #1 (each waits for the next, none can start)"])
+        self.assertEqual(item_of(result, 1)["skip"], "integrated check waits for #2, #3")  # and nothing in the outcome can start the cycle
+        self.assertEqual(result["next"]["number"], 3)
+
+    def test_checks_that_name_each_other_in_after_lists_wait_for_each_other(self):
+        result = run("### checkout: A customer pays.\n- #1 check after #2\n- #2 check after #1", make(1), make(2))
+        self.assertEqual(self.kinds(result, "check"), ["check cycle: #1 -> #2 -> #1 (each waits for the next, none can start)"])
+        self.assertIsNone(result["next"])
+
+    def test_a_cycle_over_three_checks_and_across_outcomes_is_reported_once_from_its_smallest_issue(self):
+        body = """
+            ### checkout: A customer pays.
+            - #3 check after #1
+            - #1 check after #2
+            ### wishlist: A customer saves an item.
+            - #2 check after #3
+        """
+        result = run(body, make(1), make(2, "wishlist"), make(3))
+        self.assertEqual(self.kinds(result, "check"), ["check cycle: #1 -> #2 -> #3 -> #1 (each waits for the next, none can start)"])
+
+    def test_a_check_cycle_is_reported_whatever_the_issue_states(self):
+        result = run("### checkout: A customer pays.\n- #1 check\n- #2 check", make(1, state="closed"), make(2, state="closed"))
+        self.assertEqual(self.kinds(result, "check"), ["check cycle: #1 -> #2 -> #1 (each waits for the next, none can start)"])
+
+    def test_checks_in_a_chain_or_waiting_for_plain_issues_are_no_cycle(self):
+        body = """
+            ### checkout: A customer pays.
+            - #1 check after #2 #4
+            - #2 check after #3 #4
+            - #3 check after #4
+        """
+        result = run(body, make(1), make(2), make(3), make(4))
+        self.assertEqual(self.kinds(result, "check"), [])
+        self.assertEqual(run("### checkout: A customer pays.\n- #1 check", make(1), make(2), make(3))["violations"], [])
+        two = run("### checkout: A customer pays.\n- #1 check\n### wishlist: A customer saves an item.\n- #2 check", make(1), make(2, "wishlist"))
+        self.assertEqual(self.kinds(two, "check"), [])  # one check per outcome waits for its own outcome only
 
     def test_an_issue_listed_under_one_outcome_but_labelled_for_another(self):
         body = """

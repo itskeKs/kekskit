@@ -165,10 +165,13 @@ Codex hook) is subject matter, not attribution. <!-- proven -->
 
 ## Context economy
 
-One issue per session, cut to fit a 64k context. Read only the files the issue names; read large
-files with `rg -n` and line ranges. <!-- proven -->
+One issue per session, cut to fit a 64k context (the outcome session below excepted). Read only the
+files the issue names; read large files with `rg -n` and line ranges. <!-- proven -->
 
-A session has exactly one task: one issue, from claim to merge. The next issue gets a new session
+A session has exactly one task: one issue, from claim to merge. The one exception is the outcome
+session of a project whose `docs/roadmap.md` has an `## Outcomes` section: its task is one outcome,
+never a second one, and every task inside it (a build, a review round, an acceptance run) is one
+fresh subagent. The next issue gets a new session
 with an empty context, never the same chat and never a fork of it: every further task in the same
 chat pays for the whole previous history on every step. As soon as its {{HOST_PR}} is open, a
 session starts its successor for the next issue with the filled-in brief (or names it in its
