@@ -12,6 +12,7 @@ test: ## Test both bootstrap hosts, the global installer and the scripts; check 
 	bash tests/test_doctor.sh
 	python3 tests/test_fill_brief.py
 	python3 tests/test_kit_status.py
+	python3 tests/test_outcomes.py
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck bootstrap.sh install-global.sh doctor.sh tests/test_bootstrap.sh tests/test_install_global.sh tests/test_doctor.sh kit/*/protect.sh kit/common/scripts/checks.sh; \
 	elif docker info >/dev/null 2>&1; then \
