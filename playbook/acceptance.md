@@ -101,6 +101,10 @@ most one other new issue per PR. The line format, the search before it and the c
 [triage session](session-briefs/triage-session.md) later turns the recorded lines into issues and
 bundles. A finding the session cannot confirm is refuted with the reason in the PR comment only.
 
+In a project that works by outcomes ([workflow.md](workflow.md), "Working by outcomes"), the result of
+the user check also goes into the issue's evidence record: the observed value, the candidate SHA and
+a link to the comment with the run's result. A green build alone never completes a user check.
+
 ## The bridge to the E2E tests
 
 The acceptance agent finds what nobody thought of, but it is expensive and not deterministic. E2E

@@ -24,6 +24,14 @@ with Codex, on GitHub or GitLab.
 - **Work by importance.** Every issue carries a tier: launch blocker, before launch, after launch.
   Sessions take the most urgent free issue, not the lowest number. An issue without a tier is never
   picked.
+- **Work by outcome.** A backlog worked by issue number delivers pieces that nobody can use yet. A
+  project can instead group its issues into ordered outcomes, each a sentence about what a user can
+  do afterwards, with the logic between issues (this one only after that one, these two in one
+  release, this one on hold). An outcome counts as done only when a user check has passed, and
+  every view of it is computed from the tracker, with no umbrella issues. One session can work a
+  whole outcome. Without an Outcomes section in the roadmap, the chain by tier stays as it is, and
+  repositories that someone else merges do not use outcomes. See
+  [workflow.md](playbook/workflow.md), "Working by outcomes".
 - **A chain that keeps going.** When a session has opened its pull request, it starts the session
   for the next issue. Several chains can run in parallel.
 - **Repositories that someone else merges.** With `MERGE_BY=maintainer` in the project file, a
@@ -33,8 +41,9 @@ with Codex, on GitHub or GitLab.
   you, how many issues were opened and closed in the last seven days, how full the inbox is and how
   many issues are open per tier. `/kit next` starts the next issue by tier. `/kit bug <text>` turns
   a sentence into an issue and starts its session. `/kit triage` empties the inbox. `/kit scripts`
-  lists what sessions keep doing by hand and could be a script. The sessions
-  themselves run as Claude Code sessions or as Codex threads.
+  lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes
+  of a backlog for your yes, and `/kit outcome <id>` starts the session that works one of them. The
+  sessions themselves run as Claude Code sessions or as Codex threads.
 
 ## Findings, bundles and the inbox
 

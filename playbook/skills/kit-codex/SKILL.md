@@ -1,8 +1,8 @@
 ---
 name: kit
 description: >-
-  Use when the user invokes /kit or $kit, including status, next, issue, pr, bug,
-  feat, triage, or init, or explicitly asks to use their local Project Kit in Codex.
+  Use when the user invokes /kit or $kit, including status, next, issue, pr, outcome, queue,
+  bug, feat, triage, or init, or explicitly asks to use their local Project Kit in Codex.
 ---
 
 # Project Kit: Codex supplement
@@ -47,8 +47,9 @@ are not Codex tools. The mapping:
   Codex cannot establish the state of Claude sessions; preserve that uncertainty
   and use the original worktree/lock checks as well. Never infer that a foreign
   worktree is abandoned.
-- **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, and `/kit next` request one new
-  task, after the original eligibility and duplicate checks. Use `list_projects`,
+- **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, `/kit outcome` and `/kit next`
+  request one new task, after the original eligibility and duplicate checks (for `/kit outcome`
+  also: no running task for the same outcome). Use `list_projects`,
   match the registered `REPO_PATH` on the current host exactly, and use its
   returned project ID with `create_thread`. Do not choose a similarly named
   project or silently switch host. If the project or tool is unavailable, explain
@@ -62,8 +63,10 @@ are not Codex tools. The mapping:
   file, verbatim: `<PROJECT_NAME> #<N>` at creation, and the task renames itself to
   `<PROJECT_NAME> #<N>: <issue title>` (issue) or
   `<PROJECT_NAME> #<issue>: review <PR_ABBR> <N>` (maintainer) once it has read the
-  issue; a triage task is named `<PROJECT_NAME>: triage` at creation and keeps that name. Never substitute the product's marketing name, a slogan or a summary of
-  the work; `kit-status.py` and the owner match sessions by this prefix.
+  issue; a triage task is named `<PROJECT_NAME>: triage` and an outcome task
+  `<PROJECT_NAME> outcome <id>` at creation, and each keeps that name. Never substitute the
+  product's marketing name, a slogan or a summary of the work; `kit-status.py` and the owner match
+  sessions by this prefix.
 - **Prepare the prompt:** generate the original brief with `fill-brief.py` as
   documented, using a unique task-owned temporary directory for `--out`. Put the
   user's actual request first, then the full "Codex execution rules" section
@@ -74,13 +77,17 @@ are not Codex tools. The mapping:
   do not invent a `#<sessionId>` URL or treat a pending `clientThreadId` as
   `threadId`.
 - **Draft an issue:** follow the original full-draft approval and separate start
-  steps. Where it names a Claude `builder`, write the draft directly or use the
+  steps (`/kit queue` creates the issue for its roadmap section the same way).
+  Where it names a Claude `builder`, write the draft directly or use the
   applicable Codex orchestration policy; read the local orchestration guide
   before delegating and do not enable `subagent-driven-development`. `/kit init`
   uses the shared script unchanged.
 - **Search for repeated procedures (`/kit scripts`):** where the original starts a Claude
   `builder` for the read-only search, do the search directly or under the applicable Codex
   orchestration policy; the list, the owner's choice and the issue drafts stay as written.
+- **Draft the outcomes (`/kit queue`):** where the original starts a Claude `builder` for the
+  read-only drafting, do it directly or under the applicable Codex orchestration policy; the
+  section, the labels, the owner's yes and the issue for the roadmap change stay as written.
 
 ## Codex execution rules
 
@@ -129,3 +136,9 @@ and then starts its successor as `<HANDOVER>` says.
 6. Keep `USER` excluded from child processes. Use supported credential stores;
    never copy or scrape browser/app sessions. Report unsupported or unverified
    operations honestly, including a task launch that has not completed setup.
+7. Outcome session (`/kit outcome`): the task orchestrates and does not build. Where the brief has
+   a `builder` build or reconcile an issue, use a separate Codex thread or subagent under the
+   applicable Codex orchestration policy, one per task and never resumed for another; reviews and
+   acceptance runs follow point 3. Its successor is a fresh outcome task for the same outcome
+   (`fill-brief.py outcome`, same title convention), started only where the brief says so, never
+   one per issue.

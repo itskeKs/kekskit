@@ -69,7 +69,9 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
   A triage run asks the owner whether it becomes a script; do not write the script in passing.
 - Work is picked by tier, not by issue number: labels `tier:1` (launch blocker), `tier:2` (before
   launch), `tier:3` (after launch), inside a tier the roadmap order. The inbox and an issue without
-  a tier are never picked; bundles are ordinary work items. <!-- proven -->
+  a tier are never picked; bundles are ordinary work items. In a project whose `docs/roadmap.md` has
+  an `## Outcomes` section, work is picked by outcome and the logic of that section (requires, ship
+  together, hold), not by tier alone. <!-- proven -->
 - Cut before coding: an issue that touches more than one domain mechanism (for example a
   data model plus its validation rules plus an import) is split into issues of one mechanism each,
   one {{HOST_PR_ABBR}} per issue, before the first branch exists. <!-- proven -->

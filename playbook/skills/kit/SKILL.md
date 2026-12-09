@@ -6,7 +6,9 @@ description: >
   and /kit pr <N> start a detached issue or maintainer session for it; /kit bug <text> and
   /kit feat <text> draft the issue from a sentence, create it after the owner's OK and start its
   session; /kit triage starts the detached session that empties the project's inbox of recorded
-  findings. Outside a project checkout the project is named, and /kit status covers all projects.
+  findings. In a project that works by outcomes, /kit outcome <id> starts the detached session that
+  works one outcome and /kit queue drafts the outcome order and the labels for the owner's yes.
+  Outside a project checkout the project is named, and /kit status covers all projects.
   /kit init registers a project; /kit scripts lists procedures that sessions repeat by hand and
   that could become scripts.
 ---
@@ -39,13 +41,25 @@ verbatim, never do the project work here.
    worktrees and locks. Omit empty sections. A project with `MERGE_BY=maintainer`
    (someone else merges; `merge_by` in the JSON) lists only our own PRs, as "Waiting for maintainer"
    with CI state, review decision and "taken over by maintainer" where others committed to one, and
-   only the owner's issues: report those PRs as waiting, never as a running chain.
+   only the owner's issues: report those PRs as waiting, never as a running chain. When the
+   project's JSON has `outcomes` (an `## Outcomes` section in its `docs/roadmap.md`,
+   `MERGE_BY=session`), also report per outcome its status and next action, the next pick, the number of unassigned
+   issues and the rule violations; the last two also appear under "Needs you", as the kinds `rule`
+   and `unassigned`.
 3. If the user wants to know which sessions are running, call `list_sessions` and match titles
-   starting with "Issue", "Maintainer" or names `issue-*`/`maint-*`; do not guess.
+   starting with "Issue" or "Maintainer" or names `issue-*`/`maint-*`/`outcome-*`; do not guess.
 4. End with the one or two commands that make sense next (e.g. `/kit next`, `/kit pr <N>` for a
    "Not merged" PR whose reason is gone, `/kit triage` when the inbox holds 15 or more open lines).
 
-## `/kit issue <N> [--milestone T] [--handover "after merge"|"after PR"]`
+## `/kit issue <N> [--milestone T] [--handover "after merge"|"after PR"] [--mode implement|reconcile|check]`
+
+`--mode` says what the session does with the issue: build it (`implement`, the default), check
+whether the work is already there and close or cut the issue (`reconcile`), or run the parent's
+user check once its children are done (`check`). In an outcome project (the project's
+`kit-status.py --json` has `outcomes`), look the issue up in that view first. When it is listed as
+unassigned, or its skip reason is a hold, an open required issue, an integrated check waiting for its
+children or an incomplete ship-together partner, tell the owner that and start only on an explicit
+yes. Without `--mode`, take the issue's mode from the view.
 
 1. Run `python3 KIT/playbook/session-briefs/fill-brief.py issue <N> [options] --out <scratchpad>/kit-brief.md`
    (outside a checkout: `issue <project> <N>`). If it exits non-zero, show its one-line reason
@@ -86,7 +100,15 @@ maintainer instead of merging it and posts no comment on the issue or the PR.
    already limited to issues assigned to the owner, or opened by the owner without an assignee;
    never pick another person's issue, and the tier labels do not apply: the order is the roadmap
    order of the milestone, else the issue number.
-4. Continue as `/kit issue <N>` with the milestone from the project file.
+   In a project whose JSON has `outcomes` (an `## Outcomes` section in `docs/roadmap.md`,
+   `MERGE_BY=session`), step 3 is replaced: the pick is `outcomes.next`, the first workable issue of
+   the first unfinished outcome (an issue of a partially merged ship-together group comes first).
+   Say its outcome and mode and, one line each for at most five, why earlier candidates were skipped
+   (`outcomes.skipped`). With no pick, say why (the skipped reasons, the number of unassigned issues,
+   the rule violations) and stop. `outcomes` is `null` when the view could not be computed (an
+   error line of the project says why): report that and stop; never fall back to the tier order.
+4. Continue as `/kit issue <N>` with the milestone from the project file; in an outcome project as
+   `/kit issue <N> --mode <mode>` with the mode of the pick.
 
 ## `/kit pr <N>`
 
@@ -117,6 +139,26 @@ on the inbox issue.
    "Triage session for <project>, started with /kit to empty the inbox issue; it changes no code and
    writes to the issue tracker only; the brief is the full prompt." and `model`: a cheap model id
    (Sonnet or Haiku; the work is reading and writing tracker text), no `effort`.
+4. Detach it, delete the scratch brief file, reply in one or two lines with the session link.
+
+## `/kit outcome [<id>]`
+
+Starts the orchestrator session for one outcome of a project that works by outcomes: it works the
+outcome's issues with one fresh subagent per task and merges them one after the other. It is a
+second way of working beside the chain of `/kit issue` and `/kit next`, which stays. Without `<id>`
+take the outcome of `outcomes.next` in `kit-status.py --json`, else the first outcome that is not
+`passed`.
+
+1. Run `python3 KIT/playbook/session-briefs/fill-brief.py outcome <id> --out <scratchpad>/kit-brief.md`
+   (outside a checkout: `outcome <project> <id>`). If it exits non-zero, show its one-line reason
+   (no Outcomes section, unknown id, `MERGE_BY=maintainer`, TODO values) and stop.
+2. If an issue chain is running (as in `/kit next`, step 2) or an outcome session for the project
+   runs (`list_sessions`, names `outcome-*`), say so, delete the scratch brief and stop, unless the
+   user asks for a parallel one. Never two sessions on the same outcome.
+3. Start it like `/kit issue`, with `name`: `outcome-<id>`, `title`: "<project> outcome <id>",
+   `background`: "Outcome session for <project> outcome <id>, started with /kit; it works the
+   outcome's issues with one fresh subagent per task and merges them one by one; the brief is the
+   full prompt." Do not pass a model or effort: it orchestrates on the chat model.
 4. Detach it, delete the scratch brief file, reply in one or two lines with the session link.
 
 ## `/kit bug <description>` and `/kit feat <description>`
@@ -188,6 +230,40 @@ about them.
    decision" on the inbox issue that names the procedure, so that a triage run dismisses later
    `repeat` lines for it.
 
+## `/kit queue`
+
+Drafts how a project's open backlog is grouped into outcomes: the order of the outcomes, the issues
+of each and the logic between them. It is how a project starts to work by outcomes, and how issues
+that no outcome has yet are placed. It is refused with `MERGE_BY=maintainer`: the tracker and its
+labels are the maintainer's there. It only drafts: nothing is written before the owner's yes.
+
+1. Start ONE fresh `builder` agent for this one task (never a resumed one) with this brief, KIT
+   written out as its full path: "In <repo-path>, read-only: read the open issues with their
+   labels and bodies (`gh issue list -R <repo> --state open --limit 300 --json
+   number,title,labels,body`; GitLab: the equivalent in `kit/gitlab/cli.md`), the comments only of
+   issues whose body points at dependencies, `docs/roadmap.md` (the milestones and an existing
+   `## Outcomes` section), `docs/feature-status.md` and `docs/acceptance/journeys.md`. The format
+   of the section is the module docstring of KIT/playbook/session-briefs/outcomes.py. Read the
+   code only to judge whether the work of an issue is already there (`rg`). Return (a) the complete `## Outcomes` section in that format:
+   outcomes ordered release-critical first, then by dependency, then by the most urgent tier; each
+   sentence says what a user can do afterwards; a mode for every issue that is not plain
+   implement, each with a one-line reason (reconcile: where the code already seems to meet the
+   acceptance list; check: a parent and its children); `requires`, `ship together` and `hold`
+   lines, each with where you saw the dependency; (b) the outcome label of every issue; (c) the
+   issues you could not place, with the reason; (d) at most three questions. Change nothing, file
+   nothing and post nothing. You are at delegation level 1 and a leaf: do not spawn subagents."
+2. Show the owner the section verbatim, the table of issues and their labels, the issues that could
+   not be placed and the questions, and wait. Apply corrections yourself. Write nothing before the
+   owner's yes.
+3. On the yes: create the missing labels `<OUTCOME_LABEL_PREFIX><id>` (default prefix `outcome:`;
+   `gh label create`, GitLab `glab label create --name`) and give each issue its one outcome label
+   while removing any other outcome label (GitHub `gh issue edit N --add-label … --remove-label …`,
+   GitLab `glab issue update N --label … --unlabel …`). The section itself is a change to
+   `docs/roadmap.md` and goes the project's normal way: create the issue `docs(roadmap): add the
+   outcomes section` as `/kit feat` step 4 does (the section verbatim under "Proposed change", User
+   check: none) and start it with `/kit issue <N>`. The owner's yes on the draft covers creating
+   the issue. The owner may also commit the section directly instead.
+
 ## Rules
 
 - This chat starts sessions and drafts issues; it never implements, reviews, merges or triages itself. With
@@ -197,5 +273,10 @@ about them.
 - `/kit scripts` only searches and lists: it changes nothing in the repository, and an issue for a
   script goes through the same full draft and yes.
 - One chain per project at a time unless the user asks for a parallel chain (`--handover "after PR"`).
+- `/kit queue` only drafts and lists: it changes nothing until the owner has seen the section, the
+  labels and the open questions and said yes. `/kit outcome` and `/kit queue` are never used for
+  `MERGE_BY=maintainer`.
+- One outcome session per outcome. The open issue worktrees and PRs of an outcome session count as
+  a running chain for `/kit next`.
 - Never start a maintainer session for a PR whose issue session is still running.
 - Never remove locks or worktrees from here; report them and let the user decide.

@@ -2,7 +2,8 @@
 
 One session, one afternoon: at the end the repo has the working contract, the gates, the
 templates, milestones and issues, and the first issue session can start. The steps build on each
-other; anyone taking over an existing repo with a backlog needs all of them.
+other; anyone taking over an existing repo with a backlog needs all of them except step 9, which is
+optional.
 
 ## Prerequisites
 
@@ -222,7 +223,35 @@ with a comment headed "Owner decision"; a no is remembered, and later lines for 
 are dismissed. For a project that already has a history, `/kit scripts` does this search once
 over its documents and the comments of its last merged PRs and shows you the candidates.
 
-## 9 Start the session chain
+## 9 Working by outcomes (optional)
+
+By default the sessions pick the next issue by tier. A project whose backlog, worked by issue
+number, delivers pieces that nobody can use yet can work by outcomes instead: the issues are grouped
+into ordered outcomes, each a sentence about what a user can do afterwards, with the logic between
+the issues ([workflow.md](playbook/workflow.md), "Working by outcomes"). It builds on step 8, because
+the tier still orders the issues inside an outcome. Skip it for a repository whose maintainer merges
+(`MERGE_BY=maintainer`): its tracker and labels are not ours, and `/kit outcome` and `/kit queue`
+refuse there.
+
+1. **Draft.** `/kit queue`, in a chat that runs in the project's checkout. A fresh read-only agent
+   reads the open issues, the roadmap, the feature status and the core journeys and returns the
+   `## Outcomes` section, the outcome of every issue, the issues it could not place and at most three
+   questions. Nothing is written yet.
+2. **The owner's yes.** Read the section as a whole: is every sentence something a user can do, are
+   the release-critical outcomes first, are the `reconcile`, `requires`, `ship together` and `hold`
+   lines right? Correct it, answer the questions, then say yes.
+3. **Labels.** On the yes, `/kit queue` creates the labels `outcome:<id>` and gives every issue
+   exactly one (`gh label create outcome:checkout …`, `gh issue edit N --add-label outcome:checkout`;
+   GitLab `glab label create --name …`, `glab issue update N --label …`). Another prefix goes into
+   the project file as `OUTCOME_LABEL_PREFIX`. Labels come before the section: with the section but
+   without labels, every issue counts as unassigned and nothing is picked.
+4. **The roadmap.** The section is a change to `docs/roadmap.md`: `/kit queue` creates the issue
+   `docs(roadmap): add the outcomes section` and starts its session, or you commit the section
+   yourself. From its merge on, `/kit status` shows the outcomes, `/kit next` picks by them, and an
+   issue without an outcome label is never picked. `/kit queue` runs again whenever new issues need a
+   place.
+
+## 10 Start the session chain
 
 Every issue gets its own session with empty context, which takes it from claiming it to the merge
 (to the handover to the maintainer, where the project file says `MERGE_BY=maintainer`: see below);
@@ -236,8 +265,9 @@ session, one task"). Start with `after merge`; switch to `after PR` once the cha
 The simplest way is the `/kit` skill, used in a chat that runs in the project's main checkout:
 link it once with `ln -s <KIT_PATH>/playbook/skills/kit ~/.claude/skills/kit`, register the project
 with `/kit init` and complete the TODO values it names, then `/kit next` starts the next unblocked
-issue by tier as a detached session, `/kit pr <N>` a maintainer session, `/kit triage` a triage
-session for the inbox, `/kit bug <text>` or
+issue by tier (in a project with an Outcomes section, step 9: by outcome, and `/kit outcome <id>`
+starts a session for a whole outcome) as a detached session, `/kit pr <N>` a maintainer session,
+`/kit triage` a triage session for the inbox, `/kit bug <text>` or
 `/kit feat <text>` drafts an issue from a sentence and starts it after your OK, `/kit scripts` lists
 procedures that sessions repeat by hand and that could become scripts, and `/kit status`
 shows the project's PRs, issues, worktrees and locks and what needs you. Outside a checkout the commands take
@@ -268,6 +298,10 @@ of delegating to `codex-task`, and a finished task is not archived automatically
 3. The [triage session](playbook/session-briefs/triage-session.md) for the inbox issue, with
    `playbook/session-briefs/fill-brief.py triage <repo-path> --copy`: it records a disposition next
    to every open line, creates bundles and issues with a tier and changes no code.
+4. The [outcome session](playbook/session-briefs/outcome-session.md), only for a project with an
+   Outcomes section (step 9), with `playbook/session-briefs/fill-brief.py outcome <repo-path> <id>
+   --copy`: it works the issues of one outcome with a fresh subagent per task and merges them one
+   after the other.
 
 For a repository whose PRs someone else merges (an upstream project), set `MERGE_BY=maintainer` in
 the project file (`session` is the default). The briefs then hold their maintainer-mode blocks:

@@ -16,7 +16,7 @@ The kit has three layers. Only the second is copied into your repository.
 | --- | --- | --- |
 | 1 Global tooling | On your machine; policy and agents ship in [kit/global/](kit/global/) | The skills `/rpa-init` and `/rpa-gen-rules` (both hosts); with Claude Code the orchestration policy in `~/.claude/CLAUDE.md` and the agents `scout`, `builder`, `verifier` and `architect` in `~/.claude/agents/`; with Codex its own orchestration; in a mixed setup the Codex wrapper `codex-task` |
 | 2 Files in the repo | [kit/](kit/) | Working contract `AGENTS.md` with a `CLAUDE.md` symlink, `DESIGN.md`, docs skeleton with a template for the core journeys, `SECURITY.md`, `CONTRIBUTING.md`, Makefile with `docs-check` and a rule test, Codex hook, Gherkin guide; per host an issue template, a PR/MR template, CI and a script that protects the main branch |
-| 3 Process | [playbook/](playbook/) | The workflow, the roles, acceptance from the user's side, Codex briefs, the three session prompts and the `/kit` skill that starts and oversees sessions |
+| 3 Process | [playbook/](playbook/) | The workflow, the roles, acceptance from the user's side, Codex briefs, the session prompts and the `/kit` skill that starts and oversees sessions |
 
 The kit is not a dependency of the projects it serves. Clone it once, run `install-global.sh` once
 per machine for the policy and the agents of layer 1, and `bootstrap.sh` copies layer 2 into each
@@ -47,11 +47,12 @@ its branch, never rebases or force-pushes, and stops at once when anyone else pu
 picks successor issues only from the owner's own (assigned to the owner, or opened by the owner
 without an assignee), and the maintainer session shrinks to one round of fixes on our open PR.
 `kit-status.py` lists those PRs as "Waiting for maintainer". Without the key, `MERGE_BY=session`
-applies and nothing changes.
+applies and nothing changes. Working by outcomes ([Outcomes](#outcomes)) is for `MERGE_BY=session`
+only.
 
 Details: [workflow.md](playbook/workflow.md) (the path of a change), [roles.md](playbook/roles.md)
 (owner, orchestrator, Codex, subagents), [acceptance.md](playbook/acceptance.md) (user check and
-acceptance), [session-briefs/](playbook/session-briefs/) (the three session prompts).
+acceptance), [session-briefs/](playbook/session-briefs/) (the session prompts).
 
 ## Requirements
 
@@ -145,7 +146,9 @@ If you use other tooling for these pieces, provide equivalents before you start 
    `/kit next` then starts the next unblocked issue, and `/kit status` shows what needs the owner.
    `/kit issue <N>`, `/kit pr <N>`, `/kit bug <text>`, `/kit feat <text>` and `/kit triage` start other
    sessions. `/kit scripts` searches the project once, read-only, for procedures that were run by hand
-   at least twice and lists them; a script is built only from an issue the owner agreed to. Before the first session, set up the findings intake once per project: the labels, the
+   at least twice and lists them; a script is built only from an issue the owner agreed to. A project
+   that wants to work by outcomes drafts them with `/kit queue` and starts the session of one with
+   `/kit outcome <id>` ([Outcomes](#outcomes)). Before the first session, set up the findings intake once per project: the labels, the
    inbox issue and `INBOX_ISSUE` in the project file ([onboarding.md](onboarding.md), step 8).
 
 Each session merges its own PR (with `MERGE_BY=maintainer`: hands it over) and starts its successor.
@@ -172,8 +175,8 @@ playbook/
   roles.md                owner, orchestrator, Codex worker, subagents, acceptance agent
   acceptance.md           user check, blind acceptance agent, owner's acceptance
   codex-briefs.md         what a Codex brief contains and why runs fail
-  session-briefs/         issue-session.md, maintainer-session.md, triage-session.md, fill-brief.py,
-                          kit-status.py
+  session-briefs/         issue-session.md, maintainer-session.md, triage-session.md,
+                          outcome-session.md, fill-brief.py, kit-status.py, outcomes.py
   skills/kit/             the /kit skill for Claude Code
   skills/kit-codex/       supplement that runs the same commands as $kit in Codex
 kit/global/               global layer: agents/ (scout, builder, verifier, architect), orchestration-policy.md
@@ -192,7 +195,7 @@ kit/gitlab/repo/          .gitlab-ci.yml with a release job, issue and MR templa
 kit/gitlab/protect.sh     protected main branch, "Pipelines must succeed", approvals, via glab api
 kit/gitlab/cli.md         every gh command of the process and its glab counterpart
 tests/                    test_bootstrap.sh, test_install_global.sh, test_doctor.sh,
-                          test_fill_brief.py, test_kit_status.py
+                          test_fill_brief.py, test_kit_status.py, test_outcomes.py
 ```
 
 ## Placeholders
@@ -220,6 +223,7 @@ the defaults, and a project file that does not name a key with a default gets th
 | `INBOX_LABEL` | `inbox` | Label of the inbox issue |
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |
 | `TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL` | `tier:1`, `tier:2`, `tier:3` | The work order: launch blocker, before launch, after launch. The next issue is picked by tier; an issue without one of these labels, and the inbox, are never picked |
+| `OUTCOME_LABEL_PREFIX` | `outcome:` | Prefix of the outcome labels: an issue belongs to the outcome `<id>` by the label `<prefix><id>`. Read only in a project whose `docs/roadmap.md` has an `## Outcomes` section ([Outcomes](#outcomes)) |
 
 The one-time setup (create the labels and the inbox issue, set `INBOX_ISSUE`) is step 8 of
 [onboarding.md](onboarding.md). `kit-status.py` shows `not set up` where the inbox or the labels
@@ -233,6 +237,137 @@ grep -rn '{{' --exclude-dir=.git .
 
 `AGENTS.md` has two variants for "Databases and containers", one for projects with a database and
 one without. Keep exactly one. The same file suits web applications, servers, apps and libraries.
+
+## Outcomes
+
+A project works by tier unless its `docs/roadmap.md` has a section `## Outcomes`. With the section
+it works by outcome: the backlog is grouped into ordered functional outcomes, each a sentence about
+what a user can do afterwards. The reason and the way of working are in
+[workflow.md](playbook/workflow.md) ("Working by outcomes"); this part is the technical contract.
+Everything here applies to `MERGE_BY=session` only. With `MERGE_BY=maintainer` the section is
+ignored, there is no outcome view, and `/kit outcome` and `/kit queue` refuse. A project without the
+section behaves exactly as before.
+
+### The section
+
+The format is the module docstring of [outcomes.py](playbook/session-briefs/outcomes.py), which
+parses it and never writes anything. One rule per line:
+
+```markdown
+## Outcomes
+
+### checkout: A customer pays for the cart by card and receives a receipt. [release-critical]
+
+- #12 reconcile
+- #14 requires #11
+- #20 check after #14 #15
+- ship together #14 #15
+- hold #16 until the payment provider has signed
+
+### wishlist: A customer saves an item and finds it again after signing in.
+
+- hold until the checkout outcome is released
+```
+
+- `### <id>: <sentence>` starts an outcome. Ids are lowercase letters, digits and `-`. The order of
+  the headings is the work order. `[release-critical]` at the end of the heading marks an outcome
+  that must come before every outcome that is not.
+- `- #N implement | reconcile | check [after #A #B ...]` sets the mode of issue N, default
+  `implement`. `implement` builds it. `reconcile` is for work that probably exists already: the
+  session checks it against the acceptance list, ticks what holds, and closes the issue or cuts it
+  down to what remains. `check` is a parent whose user check runs only after its children are done;
+  `check` without `after` waits for all other issues of the outcome.
+- `- #N requires #A [#B ...]`: N starts only after A (and B) are closed.
+- `- ship together #A #B [...]`: these issues land in one release, with no release in between.
+- `- hold #N [#M ...] [until <condition>]` defers issues; `- hold [until <condition>]` the whole
+  outcome. Without `until` the hold lasts until the owner's word. The owner lifts a hold by removing
+  its line in a normal change to the roadmap; no session does.
+- A line that names an issue first (mode, requires, hold) places that issue under the outcome it
+  stands in. Prose, blank lines, HTML comments and fenced code are ignored; any other list line is a
+  format problem and is reported as a violation of kind `format`. The section ends at the next
+  heading of level 1 or 2.
+
+Which outcome an issue belongs to is its label `<OUTCOME_LABEL_PREFIX><id>` (default `outcome:`, so
+`outcome:checkout`), exactly one per issue. An open issue with no outcome label, with a label that
+names no outcome of the section, or with two outcome labels is *unassigned*: it is never picked and
+is reported. Issues with the inbox label are exempt. `/kit queue` drafts the section and the labels.
+
+### Evidence
+
+An outcome is done when its issues are closed and a user check has passed for each, so the evidence
+is recorded per issue, as one comment on the issue (or its PR), never as a file in the repository.
+The newest record for an outcome id on an issue counts:
+
+```text
+Evidence for outcome checkout: passed
+- Issue/PR: #14 / PR #41
+- Candidate SHA: 1a2b3c4
+- Evidence: <link to the acceptance-run comment or the owner's confirmation>
+- Observed: the receipt shows "Total 12.50"
+- Blocker: none
+- Next action: none
+```
+
+The first non-empty line is `Evidence for outcome <id>: <status>` (markdown decoration in front and
+the case are tolerated), with the status one of `passed`, `failed`, `partially evidenced` and
+`blocked`. The field lines are `- <Field>: <value>`; `none`, `-`, `n/a` or nothing means empty. A
+`passed` record without an Observed value, without an Evidence link, or whose Evidence is only a CI
+run (a URL containing `/actions/runs/`, `/checks`, `/-/pipelines/` or `/-/jobs/`) counts as
+`partially evidenced`: a green build is no user check. An issue without a user check still gets a
+record, with Observed "no user-visible change" and the merged PR as Evidence.
+
+The status of an outcome is computed, first match wins: `failed` when the latest record of a member
+issue is failed; `blocked` when a member's latest record is blocked, the outcome is held, or it has
+open members none of which can be worked and at least one is blocked, waits for an owner answer or
+is held; `passed` when it has members, all closed, all with effective evidence `passed`;
+`partially evidenced` when some member has a record; otherwise `not started`.
+
+### The pick
+
+`kit-status.py --json` carries, for a project with a section, an object `outcomes` with the list
+`outcomes` (per outcome its id, sentence, status, next issue, next action and its issues with mode,
+children, requires, hold, tier, evidence and skip reason), `next` (the pick), `skipped`,
+`unassigned` and `violations`. A project without a section, with `MERGE_BY=maintainer` or run with
+`--no-issues` has no `outcomes` key and its output is unchanged. When a call for the view fails,
+`outcomes` is `null`, an error line says why, and nothing is picked by tier instead. The text view has a block
+"Outcomes" with the same content. The pick:
+
+1. A ship-together group with at least one closed and at least one open member is finished first:
+   its first open member without a skip reason.
+2. Otherwise the outcomes in order. A passed outcome is passed over, a held one is skipped. In an
+   unfinished outcome the open issues in order of tier (an unknown tier last), then their place in
+   the section, then number; the first without a skip reason is the pick.
+
+An open issue is skipped, the first reason that applies: its comments could not be read; it has a
+PR; it is in progress (a worktree); it is blocked (a `Blocked:` comment without a later "Owner
+decision"); it has an open owner question; it is held; a required issue is not closed; it is a
+check and a child is not closed; it belongs to a ship-together group where nobody has merged yet and
+another member is held, blocked, waits for an owner answer or does not exist. Every skipped
+candidate before the pick is listed with its reason, and with no pick the reasons say why.
+
+`violations` lists what the section and the tracker contradict, each with a kind: `format`,
+`label` (an issue placed under one outcome but labelled for another or for none, or two labels),
+`requires` (an issue closed or started while what it requires is open; a cycle), `ship_together` (a
+group half merged, which means no release until it is complete), `check` (a check closed while a
+child is open) and `order` (a release-critical outcome after one that is not, or an outcome before
+one that it needs). `kit-status.py` shows them under "Needs you" as the kind `rule`, and the
+unassigned issues as the kind `unassigned`.
+
+### Commands and sessions
+
+| Command | What it does |
+| --- | --- |
+| `fill-brief.py issue [<project>] <N> --mode implement\|reconcile\|check` | the issue brief for that mode; in a project with a section its order and evidence steps follow the outcome logic, otherwise the brief is the tier brief as before |
+| `fill-brief.py outcome [<project>] <id>` | the brief of the outcome session ([outcome-session.md](playbook/session-briefs/outcome-session.md)); refuses without a section, for an unknown id and with `MERGE_BY=maintainer` |
+| `/kit queue` | a read-only draft of the section and the labels for a backlog; nothing is written before the owner's yes |
+| `/kit outcome [<id>]` | starts the outcome session, `outcome-<id>`, one per outcome |
+| `/kit next` | in a project with a section, starts the pick as `/kit issue <N> --mode <mode>` |
+
+The outcome session is an orchestrator beside the chain, not a replacement: it works the issues of
+one outcome with one fresh subagent per task (build, review, acceptance run), merges them one after
+the other under the merge lock, posts the evidence records, and ends when the outcome is `passed` or
+nothing in it can be worked. The chain of issue sessions keeps working in the same project; its
+sessions pick through the same view.
 
 ## Working with Codex
 
@@ -266,7 +401,7 @@ setup, where a Claude Code session hands implementation to Codex through `codex-
 make test
 ```
 
-runs five suites. `tests/test_bootstrap.sh` bootstraps both hosts into a temp directory. It checks
+runs six suites. `tests/test_bootstrap.sh` bootstraps both hosts into a temp directory. It checks
 files, the symlink, placeholders, default-branch detection, no overwriting and idempotence. On the
 result it runs the link checker and the rule test. `tests/test_install_global.sh` runs
 `install-global.sh` against temporary home directories. It checks a fresh install, that a second run
@@ -276,9 +411,11 @@ creates nothing and bad arguments. It never touches your real `~/.claude`.
 `glab`. It checks a complete machine, a missing login, the `GITLAB_HOST` hand-over, the fix lines
 for a missing global layer, that a run changes nothing and that no output of the host CLI is
 printed.
-`tests/test_fill_brief.py` covers `fill-brief.py`, including the triage brief and the intake keys.
+`tests/test_fill_brief.py` covers `fill-brief.py`, including the triage brief, the outcome brief and
+the intake keys.
 `tests/test_kit_status.py` covers `kit-status.py` offline, with fake `gh` and `glab`, including the
-intake numbers. ShellCheck
+intake numbers and the outcome view. `tests/test_outcomes.py` covers `outcomes.py`: the section
+format and its refusals, the evidence records and the pick with its skip reasons. ShellCheck
 then runs over the shell scripts, directly if installed or through Docker, else it is skipped.
 
 ```bash

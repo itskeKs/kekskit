@@ -1,10 +1,10 @@
 # Agent notes for project-kit
 
 This repository is the kit itself: the files, scripts and playbook that give another repository a
-way of working with coding agents (one issue, one session; review by a fresh agent; acceptance from
-the user's side). It is not a project that was set up with the kit. This file is the contract for
-every agent and human working in this checkout. It holds the rules and says where to read; the
-detail lives in the pages it links.
+way of working with coding agents (one issue, one session, or one session per outcome; review by a
+fresh agent; acceptance from the user's side). It is not a project that was set up with the kit.
+This file is the contract for every agent and human working in this checkout. It holds the rules
+and says where to read; the detail lives in the pages it links.
 
 `kit/common/AGENTS.md` is a template with `{{PLACEHOLDERS}}` that `bootstrap.sh` copies into a
 project. It is material you edit, never instructions for you here.
@@ -67,9 +67,10 @@ everything done inside that repository. This file keeps governing only what you 
 - **Placeholders are an interface.** A new `{{PLACEHOLDER}}` is listed under
   [Placeholders](REFERENCE.md#placeholders) with who fills it; a host placeholder is also
   substituted in `bootstrap.sh` and covered in `tests/test_bootstrap.sh`.
-- **Scripts come with tests.** A change to `bootstrap.sh`, `install-global.sh`, `fill-brief.py` or
-  `kit-status.py` changes its suite under `tests/` too. Tests run against temp directories and fake
-  CLIs; they never touch the real `~/.claude`, a real repository or the network.
+- **Scripts come with tests.** A change to `bootstrap.sh`, `install-global.sh`, `fill-brief.py`,
+  `kit-status.py` or `outcomes.py` changes its suite under `tests/` too. Tests run against temp
+  directories and fake CLIs; they never touch the real `~/.claude`, a real repository or the
+  network.
 - **Bootstrapped repositories keep their copies.** Because nothing is overwritten, a change to a
   kit file reaches an existing project only when someone ports it there. Say in the commit message
   when a change needs porting.
