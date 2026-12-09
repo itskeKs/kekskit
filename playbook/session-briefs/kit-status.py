@@ -21,6 +21,13 @@ Intake keys of a project file: INBOX_ISSUE (the inbox issue's number; the open l
 `- [ ]` lines in its comments), INBOX_LABEL, BUNDLE_LABEL, TIER_1_LABEL, TIER_2_LABEL, TIER_3_LABEL (defaults
 inbox, bundle, tier:1, tier:2, tier:3). What a project does not have yet shows as "not set up": no
 INBOX_ISSUE, or labels that do not exist on the host. A project whose maintainer merges has no intake.
+OUTCOME_LABEL_PREFIX (default `outcome:`) is the label prefix of the outcome an issue belongs to. A project
+(MERGE_BY=session) whose docs/roadmap.md has an `## Outcomes` section (format: outcomes.py, next to this
+script) also gets the outcome view: per outcome its status, issues and next action, the next issue to work
+on and why earlier ones were skipped, the open issues that belong to no outcome, and the rule violations;
+it needs one issue list per outcome label, a lookup of each issue the section names that no list holds, and
+the open issues. When a call fails, `outcomes` is null and an error line says why; such a project gets no
+pick by tier instead. Without a section nothing changes: no further call, the same text and JSON as before.
 $PROJECT_KIT_LOCK_DIR replaces /tmp as the place of the lock directories.
 
 Nothing here writes to a host, a repository or a lock.
@@ -43,6 +50,11 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
 
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # outcomes.py lies next to this script, whatever the current directory is
+
+import outcomes  # noqa: E402
+
 ISSUE_CAP = 25  # open issues shown without a milestone, and issues whose comments are fetched
 ORPHAN_HOURS = 24  # an issue worktree without PR/MR that idle for longer is an orphan claim
 REMNANT_MINUTES = 30  # a lock naming a PR that is no longer open is a remnant after this long
@@ -51,6 +63,10 @@ CALL_TIMEOUT = 45  # seconds per gh / glab / git call
 WORKTREE_RE = re.compile(r"-(issue|review)-(\d+)$")
 INTAKE_DAYS = 7  # the window of "issues created and closed"
 DEFAULT_TIERS = ("tier:1", "tier:2", "tier:3")  # launch blocker, before launch, after launch
+OUTCOME_LIMIT = 200  # issues listed per outcome label (and the page limit of the same list on GitLab)
+OUTCOME_NOTES_CAP = 100  # issues whose notes are fetched one by one (GitLab); open issues first
+OUTCOME_SHOWN = 5  # skipped candidates, unassigned issues and rules listed in the text block
+NOT_FOUND = re.compile(r"could not resolve to an issue|\b404\b", re.I)  # gh / glab: no such issue
 OPEN_LINE = re.compile(r"^[ \t]*[-*][ \t]+\[ \](?:[ \t]|$)", re.M)  # an unticked line of the inbox: "- [ ] ..."
 
 # ---------------------------------------------------------------------------------------------
@@ -102,6 +118,7 @@ class Project(NamedTuple):
     inbox_label: str = "inbox"
     bundle_label: str = "bundle"
     tier_labels: tuple = DEFAULT_TIERS
+    outcome_label_prefix: str = outcomes.DEFAULT_LABEL_PREFIX
 
 
 def project_from_env(env: dict, stem: str) -> Project:
@@ -127,6 +144,7 @@ def project_from_env(env: dict, stem: str) -> Project:
         inbox_label=value("INBOX_LABEL") or "inbox",
         bundle_label=value("BUNDLE_LABEL") or "bundle",
         tier_labels=tuple(value(f"TIER_{n}_LABEL") or DEFAULT_TIERS[n - 1] for n in (1, 2, 3)),
+        outcome_label_prefix=value("OUTCOME_LABEL_PREFIX") or outcomes.DEFAULT_LABEL_PREFIX,
     )
 
 
@@ -428,7 +446,44 @@ def fmt_age(minutes) -> str:
     return f"{int(minutes // 1440)}d"
 
 
-KIND_ORDER = ["error", "stale_lock", "blocked", "question", "not_merged", "pr_blocked", "parked", "orphan", "chain_ended"]
+def named_issues(queue) -> set:
+    """Every issue number the Outcomes section names, wherever in a rule."""
+    found = set(queue.placed) | set(queue.modes) | set(queue.requires) | set(queue.holds)
+    found |= {n for required in queue.requires.values() for n in required}
+    found |= {n for group in queue.together for n in group}
+    found |= {n for children in queue.children.values() for n in children or ()}
+    return found
+
+
+def normalize_state(state) -> str:
+    """GitHub OPEN / CLOSED and GitLab opened / closed as open or closed."""
+    return "closed" if str(state or "").lower() == "closed" else "open"
+
+
+KIND_ORDER = ["error", "stale_lock", "blocked", "question", "not_merged", "pr_blocked", "parked", "orphan", "rule", "unassigned",
+              "chain_ended"]
+
+
+def outcome_items(proj, running, add) -> None:
+    """needs_you items of a project with an outcome view: its rule violations, the open issues no outcome has
+    (once) and the end of the chain, computed from the pick instead of milestone and tiers."""
+    view = proj["outcomes"]
+    for violation in view["violations"]:
+        add("rule", f"{violation['kind']}: {violation['text']}")
+    if view["unassigned"]:
+        first = view["unassigned"][0]
+        add("unassigned", f"{len(view['unassigned'])} open issue(s) without an outcome are never picked: assign them (/kit queue);"
+                          f" first #{first['number']} {first['title']}", first.get("url", ""))
+    if not proj.get("prs_ok") or proj.get("prs") or running:
+        return
+    pick = view["next"]
+    if pick:
+        add("chain_ended", f"nothing in progress, but next is #{pick['number']} {pick['title']} ({pick['outcome']}, {pick['mode']})",
+            pick.get("url", ""))
+    elif view["skipped"]:
+        first = view["skipped"][0]
+        what = f"#{first['number']} " if first["number"] else ""
+        add("chain_ended", f"nothing workable: {first['outcome']}: {what}{first['reason']}")
 
 
 def needs_you(projects) -> list:
@@ -472,7 +527,10 @@ def needs_you(projects) -> list:
                                   f" (last commit {fmt_hours(wt.get('commit_age_hours') or idle)} ago): orphan claim", wt["path"])
         upstream = proj.get("merge_by") == "maintainer"  # our open PRs wait for the maintainer: no running chain
         running = [wt for wt in proj.get("worktrees", []) if wt["kind"] == "issue" and not (upstream and wt.get("pr"))]
-        if proj.get("milestone") and proj.get("prs_ok") and proj.get("issues_ok") and (upstream or not proj.get("prs")) and not running:
+        if "outcomes" in proj:  # works by outcomes; a view that could not be computed (None) picks nothing
+            if proj["outcomes"] is not None:
+                outcome_items(proj, running, add)
+        elif proj.get("milestone") and proj.get("prs_ok") and proj.get("issues_ok") and (upstream or not proj.get("prs")) and not running:
             free = [i for i in proj.get("issues", [])
                     if i.get("checked", True) and not any(i["flags"].get(k) for k in ("pr", "blocked", "question", "in_progress"))]
             untiered = []
@@ -608,6 +666,32 @@ class GitHub:
         data = run_json(["gh", "issue", "view", str(number), "-R", self.p.repo, "--json", "comments"])
         return self._comments(data.get("comments"))
 
+    # Outcomes: issues of any state with their comments, the evidence of an outcome is a comment.
+    OUTCOME_FIELDS = "number,title,state,labels,url,comments"
+
+    def _outcome_issue(self, d):
+        return {"number": d["number"], "title": d["title"], "url": d.get("url", ""), "state": normalize_state(d.get("state")),
+                "labels": [label["name"] for label in d.get("labels") or []], "comments": self._comments(d.get("comments"))}
+
+    def label_issues(self, label):
+        return [self._outcome_issue(d) for d in run_json(["gh", "issue", "list", "-R", self.p.repo, "--state", "all", "--label", label,
+                                                          "--limit", str(OUTCOME_LIMIT), "--json", self.OUTCOME_FIELDS])]
+
+    def find_issue(self, number):
+        """One issue as label_issues() lists it, or None when the host does not know the number."""
+        try:
+            data = run_json(["gh", "issue", "view", str(number), "-R", self.p.repo, "--json", self.OUTCOME_FIELDS])
+        except ToolError as exc:
+            if NOT_FOUND.search(str(exc)):
+                return None
+            raise
+        return self._outcome_issue(data)
+
+    def open_issues(self):
+        data = run_json(["gh", "issue", "list", "-R", self.p.repo, "--state", "open", "--limit", "1000", "--json", "number,title,labels,url"])
+        return [{"number": d["number"], "title": d["title"], "url": d.get("url", ""),
+                 "labels": [label["name"] for label in d.get("labels") or []]} for d in data]
+
 
 CI_QUERY = "query($path: ID!) { project(fullPath: $path) { mergeRequests(state: opened, first: 100) { nodes { iid headPipeline { status } } } } }"
 
@@ -695,6 +779,29 @@ class GitLab:
     def inbox_comments(self, number):
         raw = self.paged(f"issues/{number}/notes?sort=asc&order_by=created_at")
         return _chronological([_comment(n.get("body"), n.get("created_at"), f"#note_{n.get('id')}") for n in raw if not n.get("system")])
+
+    # Outcomes: issues of any state; notes are fetched afterwards for those that have user notes (comments None).
+    @staticmethod
+    def _outcome_issue(d):
+        return {"number": d["iid"], "title": d["title"], "url": d.get("web_url", ""), "state": normalize_state(d.get("state")),
+                "labels": list(d.get("labels") or []), "comments": [] if not d.get("user_notes_count") else None}
+
+    def label_issues(self, label):
+        return [self._outcome_issue(d) for d in self.paged(f"issues?labels={quote(label, safe='')}&state=all", OUTCOME_LIMIT // 100)]
+
+    def find_issue(self, number):
+        """One issue as label_issues() lists it, or None when the host does not know the number."""
+        try:
+            data = self.api(f"issues/{number}")
+        except ToolError as exc:
+            if NOT_FOUND.search(str(exc)):
+                return None
+            raise
+        return self._outcome_issue(data)
+
+    def open_issues(self):
+        return [{"number": d["iid"], "title": d["title"], "url": d.get("web_url", ""), "labels": list(d.get("labels") or [])}
+                for d in self.paged("issues?state=opened")]
 
     def complete_pr(self, pr):
         """Fetch what prs() left open (None): the notes and, without the GraphQL answer, the pipeline."""
@@ -842,6 +949,73 @@ def collect_intake(project, host, now) -> dict:
     return out
 
 
+def settle(jobs, errors, describe) -> tuple:
+    """({key: result}, failures) of `jobs` ({future: key}); each failed call is an error line `describe(key): reason`."""
+    found, failures = {}, 0
+    for job in concurrent.futures.as_completed(list(jobs)):
+        key = jobs[job]
+        try:
+            found[key] = job.result()
+        except Exception as exc:  # a malformed answer must not take the project's other blocks down
+            errors.append(f"{describe(key)}: {exc if isinstance(exc, ToolError) else f'{type(exc).__name__}: {exc}'}")
+            failures += 1
+    return found, failures
+
+
+def start_outcome_fetch(pool, host, project, queue) -> dict:
+    """Submit the first calls of the outcome view: the issues of every outcome label and the open issues."""
+    return {"labels": {pool.submit(host.label_issues, label): label
+                       for label in (project.outcome_label_prefix + found.id for found in queue.outcomes)},
+            "open": {pool.submit(host.open_issues): "open"}}
+
+
+def finish_outcome_fetch(pool, host, queue, started, errors, notes):
+    """(issues, open_issues) for outcomes.evaluate(), or None after an error line when a call failed. Looks up the issues
+    the section names that no label list holds (missing: the host does not know the number) and fetches the notes of
+    GitLab issues that have some; a failed notes call is an error line and leaves that issue's comments unchecked."""
+    by_label, failures = settle(started["labels"], errors, lambda label: f"outcome issues {label}")
+    listed, more = settle(started["open"], errors, lambda _: "open issue list")
+    if failures or more:
+        return None
+    issues = {}
+    for label, found in sorted(by_label.items()):
+        if len(found) >= OUTCOME_LIMIT:
+            notes.append(f"outcome issues {label}: the first {OUTCOME_LIMIT} are listed, there may be more")
+        for issue in found:
+            issues.setdefault(issue["number"], issue)
+    wanted = sorted(named_issues(queue) - set(issues))
+    looked, failures = settle({pool.submit(host.find_issue, number): number for number in wanted}, errors,
+                              lambda number: f"outcome issue #{number}")
+    if failures:
+        return None
+    for number in wanted:
+        issues[number] = looked[number] or {"number": number, "title": "", "url": "", "state": "closed", "labels": [],
+                                            "comments": None, "missing": True}
+    pending = sorted((n for n, issue in issues.items() if issue["comments"] is None and not issue.get("missing")),
+                     key=lambda n: (issues[n]["state"] != "open", -n))
+    if len(pending) > OUTCOME_NOTES_CAP:
+        notes.append(f"outcome issues: comments fetched for {OUTCOME_NOTES_CAP} of {len(pending)} issues that have some (capped)")
+        pending = pending[:OUTCOME_NOTES_CAP]
+    fetched, _ = settle({pool.submit(host.issue_comments, number): number for number in pending}, errors,
+                        lambda number: f"outcome issue #{number}")
+    for number, comments in fetched.items():
+        issues[number]["comments"] = comments
+    return issues, listed["open"]
+
+
+def outcome_flags(issues, prs, worktrees) -> None:
+    """The flags of every open issue of the outcome view, as for the milestone issues: PR links from the open PRs'
+    refs and the issue worktrees. None where the comments are not known; closed issues have none."""
+    claimed = {wt["number"] for wt in worktrees if wt["kind"] == "issue"}
+    for number, issue in issues.items():
+        if issue["state"] != "open" or issue["comments"] is None:
+            issue["flags"] = None
+            continue
+        linked = sorted({pr["number"] for pr in prs if number in pr["refs"]}
+                        | {wt["pr"] for wt in worktrees if wt["kind"] == "issue" and wt["number"] == number and wt["pr"]})
+        issue["flags"] = {**issue_flags(issue["comments"], bool(linked), number in claimed), "pr_numbers": linked}
+
+
 def new_result(project):
     return {"name": project.name, "repo": project.repo, "host_cli": project.host_cli, "pr_abbr": project.pr_abbr,
             "main_branch": project.main_branch, "milestone": project.milestone or None, "lock_max_minutes": project.lock_max,
@@ -876,12 +1050,17 @@ def _collect(project, now, include_issues, lock_dir, res):
         errors.append(f"{project.host_cli} not found in PATH")
         remote = False
 
+    queue = source = None
+    if remote and include_issues and project.merge_by != "maintainer":  # only these projects can work by outcomes
+        queue, source = outcomes.load(project.repo_path, project.main_branch)
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         wt_future = pool.submit(collect_worktrees, project, now)
         host = make_host(project) if remote else None
         pr_future = pool.submit(host.prs) if remote else None
         issue_future = pool.submit(host.issues) if remote and include_issues else None
         intake_future = pool.submit(collect_intake, project, host, now) if remote and include_issues and project.merge_by != "maintainer" else None
+        outcome_start = start_outcome_fetch(pool, host, project, queue) if queue is not None else None
 
         worktrees = []
         try:
@@ -931,6 +1110,7 @@ def _collect(project, now, include_issues, lock_dir, res):
             except ToolError as exc:
                 target = pr_jobs.get(job)
                 errors.append(f"{abbr} #{target['number']}: {exc}" if target else f"issue #{issue_jobs[job]['number']}: {exc}")
+        fetched = finish_outcome_fetch(pool, host, queue, outcome_start, errors, res["notes"]) if outcome_start else None
 
     upstream = project.merge_by == "maintainer"
     own = set(git_identity(project)) if upstream else set()
@@ -972,6 +1152,17 @@ def _collect(project, now, include_issues, lock_dir, res):
 
     res["locks"] = collect_locks(project, now, lock_dir, open_numbers if res["prs_ok"] else None)
 
+    if queue is None:
+        return
+    res["outcomes"] = None  # the project works by outcomes; None until the view is computed (never a tier pick instead)
+    if fetched is not None and not res["prs_ok"]:
+        res["notes"].append("outcomes not evaluated: the PR list is unknown")
+    elif fetched is not None:
+        outcome_issues, open_issues = fetched
+        outcome_flags(outcome_issues, res["prs"], worktrees)
+        res["outcomes"] = outcomes.evaluate(queue, outcome_issues, open_issues, label_prefix=project.outcome_label_prefix,
+                                            tier_labels=project.tier_labels, inbox_label=project.inbox_label, pr_abbr=abbr, source=source)
+
 
 # ---------------------------------------------------------------------------------------------
 # Output
@@ -1007,6 +1198,43 @@ def intake_lines(intake) -> list:
         lines.append("tiers: ?")
     else:
         lines.append("tiers (open): " + ", ".join(f"{label} {count}" for label, count in intake["tiers"].items()))
+    return lines
+
+
+def outcome_detail(item) -> str:
+    """What an issue line of the outcome block says: why an open issue waits, else its evidence, else that it is workable."""
+    evidence = (item["evidence"] or {}).get("effective", "")
+    if item["state"] == "open":
+        return item["skip"] or evidence or "workable"
+    return "unknown issue" if item["state"] == "unknown" else f"evidence {evidence}" if evidence else "no evidence"
+
+
+def outcome_lines(view) -> list:
+    """The outcome block: per outcome one line and, while it is not passed, one line per issue; then the pick, the
+    candidates skipped before it, the unassigned issues and the rule violations (at most OUTCOME_SHOWN of each)."""
+    def more(entries):
+        return [f"... and {len(entries) - OUTCOME_SHOWN} more"] if len(entries) > OUTCOME_SHOWN else []
+
+    lines = []
+    for position, outcome in enumerate(view["outcomes"], 1):
+        critical = " [release-critical]" if outcome["release_critical"] else ""
+        lines.append(f"{position}. {outcome['id']}{critical}  {outcome['status']}  {clip(outcome['next_action'], 70)}")
+        if outcome["status"] != "passed":
+            lines += [f"     #{i['number']:<5} {i['mode']:<9} {i['state']:<7} {clip(outcome_detail(i), 44):<44}  {clip(i['title'], 34)}"
+                      for i in outcome["issues"]]
+    pick = view["next"]
+    lines.append(f"Next: #{pick['number']} ({pick['outcome']}, {pick['mode']})  {clip(pick['title'], 50)}" if pick else "Next: none")
+    if view["skipped"]:
+        lines.append(f"Skipped ({len(view['skipped'])})")
+        lines += [f"  {e['outcome']}: " + (f"#{e['number']} {clip(e['title'], 36)}: " if e["number"] else "") + clip(e["reason"], 80)
+                  for e in view["skipped"][:OUTCOME_SHOWN]] + more(view["skipped"])
+    if view["unassigned"]:
+        lines.append(f"Unassigned ({len(view['unassigned'])})")
+        lines += [f"  #{i['number']:<5} {clip(i['title'], 50)}  [{clip(i['reason'], 40)}]"
+                  for i in view["unassigned"][:OUTCOME_SHOWN]] + more(view["unassigned"])
+    if view["violations"]:
+        lines.append(f"Rules ({len(view['violations'])})")
+        lines += [f"  {v['kind']}: {clip(v['text'], 110)}" for v in view["violations"][:OUTCOME_SHOWN]] + more(view["violations"])
     return lines
 
 
@@ -1046,6 +1274,9 @@ def render_text(results, items) -> str:
                 out.append(f"    #{issue['number']:<5} {clip(issue['title'], 60):<60}  {', '.join(tags)}")
         elif res["issues_ok"]:
             out.append("  Issues: none open")
+        if res.get("outcomes"):
+            out.append(f"  Outcomes ({res['outcomes']['source'] or '?'})")
+            out += [f"    {line}" for line in outcome_lines(res["outcomes"])]
         if res.get("intake"):
             out.append("  Intake")
             out += [f"    {line}" for line in intake_lines(res["intake"])]

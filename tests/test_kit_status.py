@@ -460,13 +460,299 @@ class MaintainerModeTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------------------
+# The outcome view (its evaluation is tested in tests/test_outcomes.py)
+# ---------------------------------------------------------------------------------------------
+
+ROADMAP = """## Outcomes
+
+### checkout: A customer pays for the cart by card. [release-critical]
+
+- #11 reconcile
+- #12 requires #11 #15
+
+### wishlist: A customer saves an item.
+
+- hold until the checkout is released
+"""
+QUIET = {"pr": False, "pr_numbers": [], "blocked": False, "question": False, "in_progress": False, "note": ""}
+
+
+def outcome_issue(number, state="open", labels=("outcome:checkout",), comments=None):
+    return {"number": number, "title": f"issue {number}", "url": f"https://h/i/{number}", "state": state, "labels": list(labels),
+            "comments": comments or [], "flags": dict(QUIET) if state == "open" else None}
+
+
+def evaluated(issues, open_issues=(), roadmap=ROADMAP):
+    return ks.outcomes.evaluate(ks.outcomes.parse(roadmap), {i["number"]: i for i in issues}, list(open_issues), source="origin/main:docs/roadmap.md")
+
+
+def rendered(**extra):
+    """A result as collect_project builds it (new_result), for render_text."""
+    return {**ks.new_result(ks.project_from_env({"REPO": "a/b", "HOST_CLI": "gh", "MAIN_BRANCH": "main"}, "demo")),
+            "prs_ok": True, "issues_ok": True, **extra}
+
+
+def outcome_view(**extra):
+    base = {"source": "origin/main:docs/roadmap.md", "label_prefix": "outcome:", "outcomes": [], "next": None, "skipped": [],
+            "unassigned": [], "violations": []}
+    base.update(extra)
+    return base
+
+
+def pick(number=12, title="Card payment", outcome="checkout", mode="implement"):
+    return {"number": number, "title": title, "url": f"https://h/i/{number}", "outcome": outcome, "mode": mode, "children": [],
+            "reason": "first workable issue of the first unfinished outcome"}
+
+
+class OutcomeConfigTest(unittest.TestCase):
+    def test_the_label_prefix_defaults_and_is_read_from_the_project_file(self):
+        self.assertEqual(ks.project_from_env({}, "stem").outcome_label_prefix, "outcome:")
+        self.assertEqual(ks.project_from_env({"OUTCOME_LABEL_PREFIX": "goal/"}, "stem").outcome_label_prefix, "goal/")
+        self.assertEqual(ks.project_from_env({"OUTCOME_LABEL_PREFIX": "TODO"}, "stem").outcome_label_prefix, "outcome:")
+
+    def test_named_issues_are_every_number_the_section_mentions(self):
+        queue = ks.outcomes.parse(ROADMAP + "- #20 check after #21 #22\n- ship together #30 #31\n- hold #40\n")
+        self.assertEqual(ks.named_issues(queue), {11, 12, 15, 20, 21, 22, 30, 31, 40})
+        self.assertEqual(ks.named_issues(ks.outcomes.parse("## Outcomes\n")), set())
+
+    def test_states_are_open_or_closed_on_both_hosts(self):
+        self.assertEqual([ks.normalize_state(s) for s in ("OPEN", "opened", "CLOSED", "closed", "", None)],
+                         ["open", "open", "closed", "closed", "open", "open"])
+
+    def test_a_result_without_a_section_has_no_outcomes_key_and_prints_no_block(self):
+        self.assertNotIn("outcomes", ks.new_result(ks.project_from_env({}, "demo")))
+        result = rendered(issues=[dict(issue(1), pr_numbers=[])])
+        self.assertNotIn("Outcomes", ks.render_text([result], []))
+        self.assertNotIn("Outcomes", ks.render_text([{**result, "outcomes": None}], []))
+
+
+class OutcomeNeedsYouTest(unittest.TestCase):
+    def items(self, view, **extra):
+        return [(i["kind"], i["text"], i["url"]) for i in ks.needs_you([project_result(outcomes=view, **extra)])]
+
+    def test_each_violation_is_a_rule_item_and_the_unassigned_issues_one_item(self):
+        view = outcome_view(violations=[{"kind": "requires", "text": "#12 requires #11, but #12 is closed while #11 is open"},
+                                        {"kind": "format", "text": "line 9: rule outside an outcome: x"}],
+                            unassigned=[{"number": 30, "title": "Gift cards", "url": "https://h/i/30", "reason": "no outcome label"},
+                                        {"number": 31, "title": "Coupons", "url": "https://h/i/31", "reason": "no outcome label"}])
+        self.assertEqual(self.items(view), [
+            ("rule", "requires: #12 requires #11, but #12 is closed while #11 is open", ""),
+            ("rule", "format: line 9: rule outside an outcome: x", ""),
+            ("unassigned", "2 open issue(s) without an outcome are never picked: assign them (/kit queue); first #30 Gift cards", "https://h/i/30")])
+
+    def test_the_chain_ended_comes_from_the_pick_and_needs_no_pr_and_no_issue_worktree(self):
+        view = outcome_view(next=pick(12, "Card payment", "checkout", "reconcile"))
+        self.assertEqual(self.items(view), [("chain_ended", "nothing in progress, but next is #12 Card payment (checkout, reconcile)", "https://h/i/12")])
+        self.assertEqual(self.items(view, prs=[pr(5)]), [])
+        self.assertEqual(self.items(view, worktrees=[worktree(12)]), [])
+        self.assertEqual(self.items(view, prs_ok=False), [])
+        self.assertEqual([k for k, _, _ in self.items(view, worktrees=[worktree(4, kind="review")])], ["chain_ended"])  # a review checkout is no claim
+        self.assertEqual(self.items({**view, "violations": [{"kind": "label", "text": "x"}]}, prs=[pr(5)]), [("rule", "label: x", "")])
+
+    def test_without_a_pick_the_first_skipped_candidate_is_named(self):
+        skipped = [{"outcome": "checkout", "number": 12, "title": "Card payment", "reason": "requires #11 (open)"},
+                   {"outcome": "wishlist", "number": None, "title": "", "reason": "outcome held until the owner's word"}]
+        self.assertEqual(self.items(outcome_view(skipped=skipped)), [("chain_ended", "nothing workable: checkout: #12 requires #11 (open)", "")])
+        self.assertEqual(self.items(outcome_view(skipped=skipped[1:])),
+                         [("chain_ended", "nothing workable: wishlist: outcome held until the owner's word", "")])
+
+    def test_without_a_pick_and_nothing_skipped_every_outcome_is_done_and_nothing_is_reported(self):
+        self.assertEqual(self.items(outcome_view()), [])
+
+    def test_an_outcome_project_ignores_milestone_and_tiers_and_others_are_unchanged(self):
+        free = [issue(1, "tiered", labels=["tier:1"]), issue(2, "plain")]
+        self.assertEqual(self.items(outcome_view(), milestone="M1", issues=free), [])
+        (item,) = ks.needs_you([project_result(milestone="M1", issues=free)])
+        self.assertEqual(item["kind"], "chain_ended")
+        self.assertIn("1 open unblocked issue(s), next #1 tiered", item["text"])
+        # a project that works by outcomes but whose view failed (None) gets no pick by tier either
+        self.assertEqual(ks.needs_you([project_result(milestone="M1", issues=free, outcomes=None)]), [])
+
+    def test_the_new_kinds_sort_after_the_old_ones_and_before_chain_ended(self):
+        view = outcome_view(next=pick(), violations=[{"kind": "order", "text": "x"}],
+                            unassigned=[{"number": 3, "title": "t", "url": "", "reason": "no outcome label"}])
+        items = ks.needs_you([project_result(outcomes=view, issues=[issue(9, blocked=True)], errors=["boom"])])
+        self.assertEqual([i["kind"] for i in items], ["error", "blocked", "rule", "unassigned", "chain_ended"])
+
+    def test_a_real_evaluation_feeds_needs_you(self):
+        view = evaluated([outcome_issue(11, "closed"), outcome_issue(12), outcome_issue(15, "closed", labels=[])],
+                         [{"number": 30, "title": "Gift cards", "url": "u", "labels": []}])
+        self.assertEqual([(i["kind"], i["text"]) for i in ks.needs_you([project_result(outcomes=view)])],
+                         [("unassigned", "1 open issue(s) without an outcome are never picked: assign them (/kit queue); first #30 Gift cards"),
+                          ("chain_ended", "nothing in progress, but next is #12 issue 12 (checkout, implement)")])
+
+
+class OutcomeTextTest(unittest.TestCase):
+    def view(self):
+        evidence = "Evidence for outcome checkout: passed\n- Evidence: https://h/c/1\n- Observed: the receipt shows Total 12.50"
+        return evaluated([outcome_issue(11, "closed", comments=[{"body": evidence, "url": "u"}]), outcome_issue(12), outcome_issue(15),
+                          outcome_issue(20, labels=["outcome:wishlist"])],
+                         [{"number": 30, "title": "Gift cards", "url": "u", "labels": ["tier:3"]}])
+
+    def test_the_block_lists_outcomes_their_issues_the_pick_and_what_was_skipped(self):
+        self.assertEqual(ks.outcome_lines(self.view()), [
+            "1. checkout [release-critical]  partially evidenced  #15 implement",
+            "     #11    reconcile closed  evidence passed                               issue 11",
+            "     #12    implement open    requires #15 (open)                           issue 12",
+            "     #15    implement open    workable                                      issue 15",
+            "2. wishlist  blocked  held until the checkout is released",
+            "     #20    implement open    outcome held until the checkout is released   issue 20",
+            "Next: #15 (checkout, implement)  issue 15",
+            "Skipped (1)",
+            "  checkout: #12 issue 12: requires #15 (open)",
+            "Unassigned (1)",
+            "  #30    Gift cards  [no outcome label]"])
+
+    def test_a_passed_outcome_is_one_line_and_no_pick_says_none(self):
+        done = "Evidence for outcome checkout: passed\n- Evidence: https://h/c/1\n- Observed: ok"
+        view = evaluated([outcome_issue(n, "closed", comments=[{"body": done, "url": "u"}]) for n in (11, 12, 15)],
+                         roadmap="## Outcomes\n\n### checkout: A customer pays. [release-critical]\n\n- #11 reconcile\n")
+        self.assertEqual(ks.outcome_lines(view), ["1. checkout [release-critical]  passed  none", "Next: none"])
+
+    def test_rules_unassigned_and_skipped_are_capped_at_five_each(self):
+        many = [{"number": n, "title": f"t{n}", "url": "", "reason": "no outcome label"} for n in range(30, 37)]
+        rules = [{"kind": "format", "text": f"rule {n}"} for n in range(7)]
+        skipped = [{"outcome": "checkout", "number": n, "title": f"t{n}", "reason": "blocked"} for n in range(20, 27)]
+        lines = ks.outcome_lines(outcome_view(unassigned=many, violations=rules, skipped=skipped))
+        self.assertIn("Unassigned (7)", lines)
+        self.assertIn("Rules (7)", lines)
+        self.assertIn("Skipped (7)", lines)
+        self.assertEqual(lines.count("... and 2 more"), 3)
+        self.assertEqual(sum(line.startswith("  #3") for line in lines), 5)
+        self.assertNotIn("rule 5", "\n".join(lines))
+
+    def test_render_text_puts_the_block_after_the_issues_and_before_the_intake(self):
+        result = rendered(issues=[dict(issue(12), pr_numbers=[])],
+                          intake={"days": 7, "created": 1, "closed": 0, "inbox": None, "bundles": 0, "tiers": None,
+                                  "not_set_up": ["inbox", "tiers"]}, outcomes=self.view())
+        out = ks.render_text([result], [])
+        self.assertLess(out.index("  Issues (1)"), out.index("  Outcomes (origin/main:docs/roadmap.md)\n"))
+        self.assertLess(out.index("  Outcomes ("), out.index("  Intake\n"))
+        self.assertIn("    Next: #15 (checkout, implement)  issue 15\n", out)
+        self.assertIn("    1. checkout [release-critical]  partially evidenced  #15 implement\n", out)
+
+
+class FakeOutcomeHost:
+    """The host side of the outcome view without gh or glab: lists by label, lookups, notes, open issues."""
+
+    def __init__(self, by_label, known=(), open_issues=(), notes=None, fail=()):
+        self.by_label, self.known, self.open, self.notes, self.fail = by_label, {i["number"]: i for i in known}, list(open_issues), notes or {}, set(fail)
+        self.looked_up, self.fetched = [], []
+
+    def label_issues(self, label):
+        if label in self.fail:
+            raise ks.ToolError(f"gh: no answer for {label}")
+        return [dict(i) for i in self.by_label.get(label, [])]
+
+    def open_issues(self):
+        if "open" in self.fail:
+            raise ks.ToolError("gh: no open list")
+        return self.open
+
+    def find_issue(self, number):
+        self.looked_up.append(number)
+        if number in self.fail:
+            raise ks.ToolError("gh: timed out")
+        return dict(self.known[number]) if number in self.known else None
+
+    def issue_comments(self, number):
+        self.fetched.append(number)
+        if ("notes", number) in self.fail:
+            raise ks.ToolError("glab: 500")
+        return self.notes[number]
+
+
+class OutcomeFetchTest(unittest.TestCase):
+    project = ks.project_from_env({}, "demo")
+
+    def fetch(self, host, roadmap=ROADMAP):
+        queue = ks.outcomes.parse(roadmap)
+        errors, notes = [], []
+        with ks.concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            started = ks.start_outcome_fetch(pool, host, self.project, queue)
+            found = ks.finish_outcome_fetch(pool, host, queue, started, errors, notes)
+        return found, errors, notes
+
+    def test_every_outcome_label_is_listed_and_only_what_no_list_holds_is_looked_up(self):
+        host = FakeOutcomeHost({"outcome:checkout": [outcome_issue(11, "closed"), outcome_issue(12)],
+                                "outcome:wishlist": [outcome_issue(20, labels=["outcome:wishlist"])]},
+                               known=[outcome_issue(15, "closed", labels=[])], open_issues=[{"number": 12}])
+        (issues, open_issues), errors, notes = self.fetch(host)
+        self.assertEqual((errors, notes), ([], []))
+        self.assertEqual(sorted(issues), [11, 12, 15, 20])
+        self.assertEqual(host.looked_up, [15])  # #11 and #12 came with their label
+        self.assertEqual(open_issues, [{"number": 12}])
+
+    def test_an_unknown_number_is_a_missing_issue(self):
+        (issues, _), errors, _ = self.fetch(FakeOutcomeHost({"outcome:checkout": [outcome_issue(11, "closed"), outcome_issue(12)]}))
+        self.assertEqual(errors, [])
+        self.assertEqual(issues[15]["missing"], True)
+        self.assertNotIn("missing", issues[11])
+
+    def test_a_failed_call_is_an_error_line_and_leaves_the_view_out(self):
+        for failing, line in (("outcome:wishlist", "outcome issues outcome:wishlist: gh: no answer for outcome:wishlist"),
+                              ("open", "open issue list: gh: no open list"), (15, "outcome issue #15: gh: timed out")):
+            with self.subTest(failing=failing):
+                host = FakeOutcomeHost({"outcome:checkout": [outcome_issue(11, "closed")]}, known=[outcome_issue(15, "closed")], fail=[failing])
+                found, errors, _ = self.fetch(host)
+                self.assertIsNone(found)
+                self.assertEqual(errors, [line])
+
+    def test_a_malformed_answer_is_an_error_line_not_a_crash(self):
+        class Odd(FakeOutcomeHost):
+            def open_issues(self):
+                return {}["title"]
+        found, errors, _ = self.fetch(Odd({}))
+        self.assertIsNone(found)
+        self.assertEqual(errors, ["open issue list: KeyError: 'title'"])
+
+    def test_notes_are_fetched_for_issues_that_have_some_open_ones_first_and_capped(self):
+        listed = [dict(outcome_issue(n, "open" if n % 2 else "closed"), comments=None) for n in (11, 12, 13, 14)]
+        host = FakeOutcomeHost({"outcome:checkout": listed}, known=[outcome_issue(15, "closed", labels=[])],
+                               notes={n: [{"body": f"note {n}", "created": "", "url": ""}] for n in (11, 12, 13, 14)})
+        original, ks.OUTCOME_NOTES_CAP = ks.OUTCOME_NOTES_CAP, 3
+        try:
+            (issues, _), errors, notes = self.fetch(host)
+        finally:
+            ks.OUTCOME_NOTES_CAP = original
+        self.assertEqual(sorted(host.fetched), [11, 13, 14])  # the open ones (13, 11) first, then the newest closed one (14)
+        self.assertIsNone(issues[12]["comments"])
+        self.assertEqual(issues[11]["comments"][0]["body"], "note 11")
+        self.assertEqual(notes, ["outcome issues: comments fetched for 3 of 4 issues that have some (capped)"])
+        self.assertEqual(errors, [])
+
+    def test_a_failed_notes_call_is_an_error_line_and_leaves_that_issue_unchecked(self):
+        listed = [dict(outcome_issue(n), comments=None) for n in (11, 12)]
+        host = FakeOutcomeHost({"outcome:checkout": listed}, known=[outcome_issue(15, "closed")],
+                               notes={11: [], 12: []}, fail=[("notes", 12)])
+        (issues, _), errors, _ = self.fetch(host)
+        self.assertEqual(errors, ["outcome issue #12: glab: 500"])
+        self.assertEqual((issues[11]["comments"], issues[12]["comments"]), ([], None))
+
+    def test_flags_link_open_prs_and_issue_worktrees_and_stay_empty_where_nothing_is_known(self):
+        issues = {11: outcome_issue(11, "closed"), 12: outcome_issue(12), 13: dict(outcome_issue(13), comments=None),
+                  14: outcome_issue(14), 15: outcome_issue(15, comments=[{"body": "Blocked: spec is wrong"}])}
+        prs = [{"number": 7, "refs": [12]}, {"number": 8, "refs": [11, 99]}]
+        worktrees = [worktree(14, pr=9), worktree(15), {**worktree(13), "kind": "review"}]
+        ks.outcome_flags(issues, prs, worktrees)
+        self.assertIsNone(issues[11]["flags"])  # closed
+        self.assertIsNone(issues[13]["flags"])  # comments not read
+        self.assertEqual((issues[12]["flags"]["pr"], issues[12]["flags"]["pr_numbers"], issues[12]["flags"]["in_progress"]), (True, [7], False))
+        self.assertEqual((issues[14]["flags"]["pr_numbers"], issues[14]["flags"]["in_progress"]), ([9], True))  # PR 9 comes from the worktree
+        self.assertEqual((issues[15]["flags"]["pr"], issues[15]["flags"]["blocked"], issues[15]["flags"]["in_progress"]), (False, True, True))
+
+
+# ---------------------------------------------------------------------------------------------
 # End to end with fake CLIs
 # ---------------------------------------------------------------------------------------------
 
 FAKE_GH = '''#!{python}
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 repo = args[args.index("-R") + 1] if "-R" in args else ""
+if os.environ.get("FAKE_CALL_LOG"):
+    with open(os.environ["FAKE_CALL_LOG"], "a") as log:
+        log.write(" ".join(args) + "\\n")
 NOW = {now!r}
 def ago(minutes):
     import datetime
@@ -531,7 +817,36 @@ DATA = {{
   }},
   "acme/empty": {{"pr": [], "issue": [
       {{"number": 1, "title": "next in line", "labels": [], "url": "https://gh/issues/1", "comments": []}}]}},
+  "acme/shop": {{
+    "pr": [{{"number": 50, "title": "feat: wishlist page (#20)", "headRefName": "feat/wishlist", "isDraft": False, "labels": [],
+             "url": "https://gh/pull/50", "body": "", "statusCheckRollup": [ok], "comments": []}}] if os.environ.get("FAKE_SHOP_PR") else [],
+    "issue": [
+      {{"number": 10, "title": "Receipt page", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}],
+        "url": "https://gh/issues/10", "comments": [comment("Questions before implementation. Which currency is shown?", 20)]}},
+      {{"number": 11, "title": "Cart totals", "state": "CLOSED", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}],
+        "url": "https://gh/issues/11",
+        "comments": [comment("Evidence for outcome checkout: passed\\n- Issue/PR: #11 / PR #41\\n- Candidate SHA: 1a2b3c4\\n"
+                             "- Evidence: https://gh/issues/11#issuecomment-5\\n- Observed: the cart shows Total 12.50\\n"
+                             "- Blocker: none\\n- Next action: none", 90)]}},
+      {{"number": 12, "title": "Card payment", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:2"}}],
+        "url": "https://gh/issues/12", "comments": []}},
+      {{"number": 13, "title": "Payment provider", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:2"}}],
+        "url": "https://gh/issues/13", "comments": []}},
+      {{"number": 16, "title": "Currency table", "state": "CLOSED", "labels": [], "url": "https://gh/issues/16", "comments": []}},
+      {{"number": 20, "title": "Save an item", "state": "OPEN", "labels": [{{"name": "outcome:wishlist"}}, {{"name": "tier:3"}}],
+        "url": "https://gh/issues/20", "comments": []}},
+      {{"number": 21, "title": "Share a wishlist", "state": "OPEN", "labels": [{{"name": "outcome:wishlist"}}],
+        "url": "https://gh/issues/21", "comments": []}},
+      {{"number": 30, "title": "Gift cards", "state": "OPEN", "labels": [{{"name": "tier:3"}}], "url": "https://gh/issues/30", "comments": []}},
+      {{"number": 31, "title": "Findings inbox", "state": "OPEN", "labels": [{{"name": "inbox"}}], "url": "https://gh/issues/31", "comments": []}},
+      {{"number": 40, "title": "Order status", "state": "CLOSED", "labels": [{{"name": "outcome:tracking"}}], "url": "https://gh/issues/40",
+        "comments": [comment("Evidence for outcome tracking: passed\\n- Issue/PR: #40\\n- Evidence: https://gh/pull/45\\n"
+                             "- Observed: no user-visible change", 80)]}},
+    ]}},
 }}
+if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in " ".join(args):
+    sys.stderr.write("boom\\n")
+    sys.exit(1)
 if repo not in DATA:
     sys.stderr.write("GraphQL: Could not resolve to a Repository with the name '" + repo + "'. (repository)\\n")
     sys.exit(1)
@@ -549,7 +864,7 @@ elif args[:2] == ["issue", "view"]:
     if not found:
         sys.stderr.write("Could not resolve to an Issue with the number of " + args[2] + ".\\n")
         sys.exit(1)
-    print(json.dumps({{"comments": found[0]["comments"]}}))
+    print(json.dumps(found[0]))
 elif args[:2] == ["issue", "list"] and (option("--search") or "").startswith(("created:>=", "closed:>=")):
     print(json.dumps(DATA[repo].get(option("--search").split(":")[0], [])))
 elif args[:2] == ["issue", "list"]:
@@ -558,10 +873,14 @@ elif args[:2] == ["issue", "list"]:
         sys.stderr.write("no milestone found with the title or number '" + milestone + "'\\n")
         sys.exit(1)
     found = DATA[repo]["issue"] if milestone == "M1" else []
+    if option("--state") != "all":
+        found = [d for d in found if d.get("state", "OPEN").lower() == (option("--state") or "open")]
+    if option("--label"):
+        found = [d for d in found if option("--label") in [label["name"] for label in d["labels"]]]
     if option("--assignee") == "@me":
-        found = [d for d in found if any(a["login"] == "me-login" for a in d["assignees"])]
+        found = [d for d in found if any(a["login"] == "me-login" for a in d.get("assignees", []))]
     if option("--author") == "@me":
-        found = [d for d in found if d["author"]["login"] == "me-login" and not d["assignees"]] if option("--search") == "no:assignee" else []
+        found = [d for d in found if d.get("author", {{}}).get("login") == "me-login" and not d.get("assignees")] if option("--search") == "no:assignee" else []
     print(json.dumps(found))
 else:
     sys.stderr.write("fake gh: unexpected " + " ".join(args) + "\\n")
@@ -607,6 +926,34 @@ elif path.startswith("projects/acme%2Fgl/issues?"):
                       {{"iid": 1, "title": "gl quiet", "labels": ["inbox"], "web_url": "https://gl/issues/1", "user_notes_count": 0}}]))
 elif path.startswith("projects/acme%2Fgl/issues/2/notes?"):
     print(json.dumps([note("Blocked: spec is wrong", "2026-11-09T09:00:00.000Z")]))
+elif path.startswith("projects/acme%2Fglo/"):
+    rest = path[len("projects/acme%2Fglo/"):]
+    glo = {{1: ("closed", ["outcome:ship"], 1), 2: ("opened", ["outcome:ship"], 1), 3: ("opened", ["outcome:ship"], 0), 4: ("opened", [], 0)}}
+    def glo_issue(iid):
+        state, labels, notes = glo[iid]
+        return {{"iid": iid, "title": "glo issue %d" % iid, "state": state, "labels": labels, "web_url": "https://gl/glo/%d" % iid,
+                "user_notes_count": notes}}
+    if rest.startswith("merge_requests?"):
+        print("[]")
+    elif rest.startswith("labels?"):
+        print(json.dumps([{{"name": "outcome:ship"}}]))
+    elif rest.startswith("issues?") and ("created_after=" in rest or "updated_after=" in rest):
+        print("[]")
+    elif rest.startswith("issues?") and "labels=outcome%3Aship&state=all" in rest:
+        print(json.dumps([glo_issue(n) for n in (3, 2, 1)]))
+    elif rest.startswith("issues?") and "state=opened" in rest:
+        print(json.dumps([glo_issue(n) for n in (4, 3, 2)]))
+    elif rest.startswith("issues/1/notes?"):
+        print(json.dumps([note("Evidence for outcome ship: passed\\n- Issue/PR: #1 / MR #5\\n- Evidence: https://gl/glo/1#note_9\\n"
+                               "- Observed: the shipping notice names the carrier", "2026-11-09T09:00:00.000Z", id=9)]))
+    elif rest.startswith("issues/2/notes?"):
+        print(json.dumps([note("Blocked: spec is wrong", "2026-11-09T09:00:00.000Z")]))
+    elif rest == "issues/9":
+        sys.stderr.write("404 Not Found\\n")
+        sys.exit(1)
+    else:
+        sys.stderr.write("fake glab: unexpected " + path + "\\n")
+        sys.exit(2)
 elif path.startswith("projects/acme%2Fglm/merge_requests?"):
     if "scope=created_by_me" not in path:
         sys.stderr.write("fake glab: an unfiltered MR list\\n")
@@ -632,6 +979,41 @@ else:
     sys.stderr.write("fake glab: unexpected " + path + "\\n")
     sys.exit(2)
 '''
+
+
+SHOP_ROADMAP = """# Roadmap
+
+Prose before the section.
+
+## Outcomes
+
+### checkout: A customer pays for the cart by card and receives a receipt. [release-critical]
+
+- #10 reconcile
+- #12 requires #13 #16
+
+### wishlist: A customer saves an item and finds it again after signing in.
+
+- hold #21 until the payment provider has signed
+- #99 reconcile
+
+### tracking: A customer sees where an order is.
+
+- #40 implement
+
+## Later
+
+Nothing.
+"""
+
+GLO_ROADMAP = """## Outcomes
+
+### ship: A customer receives a shipping notice.
+
+- #2 requires #1
+- #3 reconcile
+- #9 reconcile
+"""
 
 
 def git(*args, cwd=None, env=None):
@@ -671,7 +1053,7 @@ class EndToEndTest(unittest.TestCase):
                     os.utime(target, (0, 0))
         self.demo = demo
 
-        empty = base / "empty"
+        empty = self.empty = base / "empty"
         empty.mkdir()
         git("init", "-q", "-b", "main", str(empty))
         gl = base / "gl"
@@ -693,6 +1075,26 @@ class EndToEndTest(unittest.TestCase):
         git("config", "user.name", "Someone", cwd=glm)
         git("remote", "add", "origin", "git@gitlab.example.test:acme/glm.git", cwd=glm)
 
+        # shop: works by outcomes; its roadmap is committed and pushed, so that origin/main has it (and the checkout's copy is not read)
+        shop = base / "shop"
+        shop.mkdir()
+        git("init", "-q", "-b", "main", str(shop))
+        (shop / "docs").mkdir()
+        (shop / "docs" / "roadmap.md").write_text(SHOP_ROADMAP)
+        git("add", "docs/roadmap.md", cwd=shop)
+        git("commit", "-q", "-m", "roadmap", cwd=shop)
+        git("init", "-q", "--bare", "-b", "main", str(base / "shop-origin.git"))
+        git("remote", "add", "origin", str(base / "shop-origin.git"), cwd=shop)
+        git("push", "-q", "-u", "origin", "main", cwd=shop)
+        self.shop = shop
+        # glo: a GitLab project whose roadmap is only in the checkout
+        glo = base / "glo"
+        (glo / "docs").mkdir(parents=True)
+        git("init", "-q", "-b", "main", str(glo))
+        git("remote", "add", "origin", "git@gitlab.example.test:acme/glo.git", cwd=glo)
+        (glo / "docs" / "roadmap.md").write_text(GLO_ROADMAP)
+        self.glo = glo
+
         self.lock_dir = base / "locks"
         self.lock_dir.mkdir()
         for name, minutes, pr_no in (("kitdemo-merge.lock", 100, 20), ("kitdemo-acceptance.lock", 5, 21)):
@@ -707,18 +1109,23 @@ class EndToEndTest(unittest.TestCase):
             "gitlab": f"PROJECT_NAME=kitgl\nREPO=acme/gl\nHOST_CLI=glab\nHOST_PR_ABBR=MR\nREPO_PATH={gl}\nMAIN_BRANCH=main\nMILESTONE=none\nLOCK_MAX=TODO\nINBOX_ISSUE=1\n",
             "upstream": f"PROJECT_NAME=kitup\nREPO=acme/up\nHOST_CLI=gh\nHOST_PR_ABBR=PR\nREPO_PATH={up}\nMAIN_BRANCH=main\nMILESTONE=M1\nLOCK_MAX=TODO\nMERGE_BY=maintainer\n",
             "glm": f"PROJECT_NAME=kitglm\nREPO=acme/glm\nHOST_CLI=glab\nHOST_PR_ABBR=MR\nREPO_PATH={glm}\nMAIN_BRANCH=main\nMILESTONE=none\nLOCK_MAX=TODO\nMERGE_BY=maintainer\n",
+            "shop": f"PROJECT_NAME=kitshop\nREPO=acme/shop\nHOST_CLI=gh\nHOST_PR_ABBR=PR\nREPO_PATH={shop}\nMAIN_BRANCH=main\nMILESTONE=none\nLOCK_MAX=TODO\n",
+            "glo": f"PROJECT_NAME=kitglo\nREPO=acme/glo\nHOST_CLI=glab\nHOST_PR_ABBR=MR\nREPO_PATH={glo}\nMAIN_BRANCH=main\nMILESTONE=none\nLOCK_MAX=TODO\n",
             "broken": f"PROJECT_NAME=kitbroken\nREPO=acme/nowhere\nHOST_CLI=gh\nHOST_PR_ABBR=PR\nREPO_PATH={base / 'missing'}\nMAIN_BRANCH=main\nMILESTONE=none\nLOCK_MAX=TODO\n",
         }
         for stem, text in projects.items():
             (briefs / f"{stem}.env").write_text(text)
+        self.call_log = base / "calls.log"
         self.env = {**os.environ, "PROJECT_KIT_CONFIG": str(base / "config"), "PROJECT_KIT_LOCK_DIR": str(self.lock_dir),
-                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_CALL_LOG": str(self.call_log)}
+        self.env.pop("FAKE_FAIL", None)
+        self.env.pop("FAKE_SHOP_PR", None)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_script(self, *args, env=None, expect=0):
-        proc = subprocess.run([sys.executable, str(SCRIPT), *args], env=env or self.env, capture_output=True, text=True, timeout=60)
+    def run_script(self, *args, env=None, expect=0, cwd=None):
+        proc = subprocess.run([sys.executable, str(SCRIPT), *args], env=env or self.env, capture_output=True, text=True, timeout=60, cwd=cwd)
         self.assertEqual(proc.returncode, expect, proc.stdout + proc.stderr)
         return proc
 
@@ -924,6 +1331,165 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(project["issues"], [])
         self.assertEqual(len(project["prs"]), 2)
         self.assertNotIn("chain_ended", [i["kind"] for i in self.document("empty", "--no-issues")["needs_you"]])
+
+    # --- the outcome view ---
+
+    def calls(self):
+        return self.call_log.read_text().splitlines() if self.call_log.exists() else []
+
+    def outcome_project(self, name="shop", env=None):
+        return json.loads(self.run_script("--json", name, env=env).stdout)["projects"][0]
+
+    def test_github_outcome_view_end_to_end(self):
+        doc = self.document("shop")
+        project = doc["projects"][0]
+        self.assertEqual(project["errors"], [])
+        view = project["outcomes"]
+        self.assertEqual((view["source"], view["label_prefix"]), ("origin/main:docs/roadmap.md", "outcome:"))  # the pushed roadmap, not the checkout's
+        self.assertEqual([(o["id"], o["status"], o["next_action"]) for o in view["outcomes"]],
+                         [("checkout", "partially evidenced", "#13 implement"), ("wishlist", "not started", "#20 implement"), ("tracking", "passed", "none")])
+        checkout = {i["number"]: i for i in view["outcomes"][0]["issues"]}
+        self.assertEqual(list(checkout), [10, 11, 12, 13])  # tier first, then the written order
+        self.assertEqual((checkout[10]["mode"], checkout[10]["skip"]), ("reconcile", "open owner question"))
+        self.assertEqual((checkout[11]["state"], checkout[11]["evidence"]["effective"]), ("closed", "passed"))
+        self.assertEqual((checkout[12]["requires"], checkout[12]["skip"]), ([13, 16], "requires #13 (open)"))  # #16 is closed: found by its number
+        self.assertEqual({i["number"]: i["skip"] for i in view["outcomes"][1]["issues"]}, {20: None, 21: "held until the payment provider has signed"})
+        self.assertEqual((view["next"]["number"], view["next"]["outcome"], view["next"]["mode"]), (13, "checkout", "implement"))
+        self.assertEqual([(e["number"], e["reason"]) for e in view["skipped"]], [(10, "open owner question"), (12, "requires #13 (open)")])
+        self.assertEqual([(i["number"], i["reason"]) for i in view["unassigned"]], [(30, "no outcome label")])  # the inbox issue is none
+        self.assertEqual(view["violations"], [{"kind": "format", "text": "#99 named in the Outcomes section does not exist"}])
+        self.assertEqual([(i["kind"], i["url"]) for i in doc["needs_you"]],
+                         [("question", "https://gh/issues/10"), ("rule", ""), ("unassigned", "https://gh/issues/30"), ("chain_ended", "https://gh/issues/13")])
+        self.assertEqual(doc["needs_you"][3]["text"], "nothing in progress, but next is #13 Payment provider (checkout, implement)")
+
+    def test_the_calls_per_outcome_project_are_one_list_per_label_one_lookup_per_unlisted_number_and_the_open_issues(self):
+        self.outcome_project()
+        calls = self.calls()
+        listed = sorted(call.split("--label ")[1].split()[0] for call in calls if "--label" in call)
+        self.assertEqual(listed, ["outcome:checkout", "outcome:tracking", "outcome:wishlist"])
+        self.assertTrue(all("--state all" in call and "--json number,title,state,labels,url,comments" in call for call in calls if "--label" in call))
+        self.assertEqual(sorted(call.split()[2] for call in calls if call.startswith("issue view")), ["16", "99"])  # named, not labelled
+        self.assertEqual(sum("--state open --limit 1000 --json number,title,labels,url" in call for call in calls), 1)
+
+    def test_the_script_finds_outcomes_py_from_any_working_directory(self):
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        doc = json.loads(self.run_script("--json", "shop", cwd=elsewhere).stdout)
+        self.assertEqual(doc["projects"][0]["errors"], [])
+        self.assertEqual(doc["projects"][0]["outcomes"]["next"]["number"], 13)
+
+    def test_the_text_output_shows_the_block_between_the_issues_and_the_intake(self):
+        out = self.run_script("shop").stdout
+        block = out.split("  Outcomes (")[1].split("  Intake\n")[0]
+        self.assertEqual(block.splitlines(), [
+            "origin/main:docs/roadmap.md)",
+            "    1. checkout [release-critical]  partially evidenced  #13 implement",
+            "         #10    reconcile open    open owner question                           Receipt page",
+            "         #11    implement closed  evidence passed                               Cart totals",
+            "         #12    implement open    requires #13 (open)                           Card payment",
+            "         #13    implement open    workable                                      Payment provider",
+            "    2. wishlist  not started  #20 implement",
+            "         #20    implement open    workable                                      Save an item",
+            "         #21    implement open    held until the payment provider has signed    Share a wishlist",
+            "    3. tracking  passed  none",
+            "    Next: #13 (checkout, implement)  Payment provider",
+            "    Skipped (2)",
+            "      checkout: #10 Receipt page: open owner question",
+            "      checkout: #12 Card payment: requires #13 (open)",
+            "    Unassigned (1)",
+            "      #30    Gift cards  [no outcome label]",
+            "    Rules (1)",
+            "      format: #99 named in the Outcomes section does not exist"])
+        self.assertLess(out.index("  Issues (7)"), out.index("  Outcomes ("))
+        needs = out.split("Needs you")[-1]
+        self.assertIn("[kitshop] rule: format: #99 named in the Outcomes section does not exist\n", needs)
+        self.assertIn("[kitshop] chain_ended: nothing in progress, but next is #13 Payment provider (checkout, implement)", needs)
+
+    def test_an_open_pr_and_an_issue_worktree_move_the_pick_and_end_no_chain(self):
+        with_pr = self.outcome_project(env={**self.env, "FAKE_SHOP_PR": "1"})
+        wishlist = {i["number"]: i["skip"] for i in with_pr["outcomes"]["outcomes"][1]["issues"]}
+        self.assertEqual(wishlist[20], "has PR #50")  # the PR names #20 in its title
+        self.assertEqual(with_pr["outcomes"]["next"]["number"], 13)
+        doc = json.loads(self.run_script("--json", "shop", env={**self.env, "FAKE_SHOP_PR": "1"}).stdout)
+        self.assertNotIn("chain_ended", [i["kind"] for i in doc["needs_you"]])
+        git("worktree", "add", "-q", "../shop-issue-13", "-b", "issue-13", cwd=self.shop)
+        doc = self.document("shop")
+        view = doc["projects"][0]["outcomes"]
+        self.assertEqual((view["next"]["number"], view["next"]["outcome"]), (20, "wishlist"))
+        self.assertEqual([(e["number"], e["reason"]) for e in view["skipped"]],
+                         [(10, "open owner question"), (12, "requires #13 (open)"), (13, "in progress (worktree)")])
+        self.assertEqual(view["next"]["reason"], "first workable issue of outcome wishlist")
+        self.assertNotIn("chain_ended", [i["kind"] for i in doc["needs_you"]])
+
+    def test_gitlab_outcome_view_reads_issue_notes_and_looks_up_a_missing_number(self):
+        project = self.document("glo")["projects"][0]
+        self.assertEqual(project["errors"], [])
+        view = project["outcomes"]
+        self.assertEqual(view["source"], str(self.glo / "docs" / "roadmap.md"))  # no origin/main yet: the checkout's file
+        (ship,) = view["outcomes"]
+        self.assertEqual((ship["status"], ship["next"], ship["next_action"]), ("partially evidenced", 3, "#3 reconcile"))
+        items = {i["number"]: i for i in ship["issues"]}
+        self.assertEqual(list(items), [2, 3, 1])
+        self.assertEqual((items[2]["skip"], items[3]["mode"], items[3]["skip"]), ("blocked: spec is wrong", "reconcile", None))
+        self.assertEqual((items[1]["state"], items[1]["evidence"]["effective"], items[1]["evidence"]["issue_pr"]), ("closed", "passed", "#1 / MR #5"))
+        self.assertEqual((view["next"]["number"], view["next"]["mode"]), (3, "reconcile"))
+        self.assertEqual([(e["number"], e["reason"]) for e in view["skipped"]], [(2, "blocked: spec is wrong")])
+        self.assertEqual([(i["number"], i["reason"]) for i in view["unassigned"]], [(4, "no outcome label")])
+        self.assertEqual(view["violations"], [{"kind": "format", "text": "#9 named in the Outcomes section does not exist"}])  # glab answered 404
+        self.assertEqual([i["kind"] for i in self.document("glo")["needs_you"]], ["blocked", "rule", "unassigned", "chain_ended"])
+
+    def test_a_failed_outcome_call_is_an_error_line_and_leaves_only_the_outcome_view_out(self):
+        project = self.outcome_project(env={**self.env, "FAKE_FAIL": "--label outcome:wishlist"})
+        self.assertEqual(project["errors"], ["outcome issues outcome:wishlist: gh: boom"])
+        self.assertIsNone(project["outcomes"])
+        self.assertEqual((len(project["issues"]), project["prs_ok"], project["intake"]["created"]), (7, True, 0))
+        out = self.run_script("shop", env={**self.env, "FAKE_FAIL": "--label outcome:wishlist"}).stdout
+        self.assertIn("  ! outcome issues outcome:wishlist: gh: boom\n", out)
+        self.assertNotIn("Outcomes (", out)
+        doc = json.loads(self.run_script("--json", "shop", env={**self.env, "FAKE_FAIL": "issue view 99"}).stdout)
+        self.assertEqual(doc["projects"][0]["errors"], ["outcome issue #99: gh: boom"])
+
+    def test_without_the_pr_list_the_outcomes_are_not_evaluated(self):
+        project = self.outcome_project(env={**self.env, "FAKE_FAIL": "pr list"})
+        self.assertIsNone(project["outcomes"])
+        self.assertEqual(project["errors"], ["PR list: gh: boom"])
+        self.assertEqual(project["notes"], ["outcomes not evaluated: the PR list is unknown"])
+
+    def test_projects_without_an_outcomes_section_get_no_outcome_output_and_no_outcome_call(self):
+        (self.empty / "docs").mkdir()
+        (self.empty / "docs" / "roadmap.md").write_text("# Roadmap\n\n## Milestone 1\n\n- one thing\n")  # a roadmap without the section
+        names = ("demo", "empty", "gitlab", "upstream", "glm", "broken")
+        doc = json.loads(self.run_script("--json", *names).stdout)
+        self.assertEqual(len(doc["projects"]), 6)
+        for project in doc["projects"]:
+            self.assertNotIn("outcomes", project, project["name"])
+        out = self.run_script(*names).stdout
+        self.assertNotIn("Outcomes", out)
+        self.assertNotIn("rule:", out)
+        self.assertEqual([c for c in self.calls() if "--label" in c or "outcome" in c], [])
+        self.assertTrue(all(c.endswith("--json comments") for c in self.calls() if c.startswith("issue view")))  # the inbox issue only
+
+    def test_a_project_with_a_section_is_left_alone_when_the_maintainer_merges_or_issues_are_skipped(self):
+        briefs = self.base / "config" / "briefs"
+        original = (briefs / "shop.env").read_text()
+        for extra, args in (("MERGE_BY=maintainer\n", ("shop",)), ("", ("shop", "--no-issues"))):
+            (briefs / "shop.env").write_text(original + extra)
+            self.call_log.unlink(missing_ok=True)
+            project = json.loads(self.run_script("--json", *args).stdout)["projects"][0]
+            self.assertEqual(project["errors"], [])
+            self.assertNotIn("outcomes", project)
+            self.assertEqual([c for c in self.calls() if "--label" in c], [])
+            self.assertNotIn("Outcomes (", self.run_script(*args).stdout)
+        (briefs / "shop.env").write_text(original)
+        self.assertIn("outcomes", self.outcome_project())  # the same project with neither: the view is there
+
+    def test_the_label_prefix_of_the_project_file_names_the_labels_that_are_listed(self):
+        briefs = self.base / "config" / "briefs"
+        (briefs / "shop.env").write_text((briefs / "shop.env").read_text() + "OUTCOME_LABEL_PREFIX=goal/\n")
+        project = self.outcome_project()
+        self.assertEqual(project["outcomes"]["label_prefix"], "goal/")
+        self.assertEqual(sorted(c.split("--label ")[1].split()[0] for c in self.calls() if "--label" in c), ["goal/checkout", "goal/tracking", "goal/wishlist"])
+        self.assertEqual(len(project["outcomes"]["unassigned"]), 7 - 1)  # nothing carries a goal/ label: every open issue but the inbox is unassigned
 
     def test_unknown_project_exits_one(self):
         proc = self.run_script("nothing-like-this", expect=1)
