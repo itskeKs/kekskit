@@ -1,7 +1,8 @@
 """Contract test for playbook/session-briefs/fill-brief.py: table placeholders are filled,
 run-time placeholders stay, missing values are refused, the conditional blocks of MERGE_BY
-leave a project that merges its own PRs with exactly the brief it always had, and the findings
-intake (inbox issue, labels, the triage brief) is known to init, check and every brief."""
+leave a project that merges its own PRs with exactly the brief it always had, the findings
+intake (inbox issue, labels, the triage brief) is known to init, check and every brief, and the
+Outcomes section of a project's roadmap selects the outcome blocks (ORDER, MODE) and the outcome brief."""
 
 import importlib.util
 import os
@@ -27,20 +28,46 @@ def load_module():
 fb = load_module()
 
 
-def without_maintainer_blocks(text):
-    """The body of a brief as a project that merges its own PRs gets it, written without fill-brief's regex: marker
-    lines dropped, what lies between `if` and `else` (or `endif`) dropped, the rest kept."""
-    keep, state = [], None
+# the values of a project that merges its own PRs, picks by tier and works an issue by implementing it
+SESSION_PROJECT = {"MERGE_BY": "session", "ORDER": "tier", "MODE": "implement"}
+
+
+def without_maintainer_blocks(text, values=SESSION_PROJECT):
+    """The body of a brief as a project with these values gets it (by default: merges its own PRs, no outcomes), written
+    without fill-brief's regex: marker lines dropped, the branch of each block that the values select kept, the other dropped."""
+    keep, taken = [], True
     for line in text.split("\n---\n", 1)[1].splitlines(keepends=True):
-        if re.fullmatch(r"<!-- if MERGE_BY=maintainer -->\n", line):
-            state = "maintainer"
+        opening = re.fullmatch(r"<!-- if (\w+)=(\w+) -->\n", line)
+        if opening:
+            taken = values[opening.group(1)] == opening.group(2)
         elif line == "<!-- else -->\n":
-            state = None
+            taken = not taken
         elif line == "<!-- endif -->\n":
-            state = None
-        elif state is None:
+            taken = True
+        elif taken:
             keep.append(line)
     return "".join(keep)
+
+
+ROADMAP_WITH_OUTCOMES = """# Roadmap
+
+Goal: a shop.
+
+## Outcomes
+
+### checkout: A customer pays for the cart by card and receives a receipt. [release-critical]
+
+- #12 reconcile
+- #14 requires #11
+- #20 check after #14 #15
+
+### wishlist: A customer saves an item and finds it again after signing in.
+
+## Milestones
+
+- M1: #11 #12 #14
+"""
+ROADMAP_WITHOUT_OUTCOMES = "# Roadmap\n\nGoal: a shop.\n\n## Milestones\n\n- M1: #11 #12 #14\n"
 
 
 class FillBriefTest(unittest.TestCase):
@@ -215,11 +242,15 @@ class FillBriefTest(unittest.TestCase):
                 used = {a or b for a, b in re.findall(r"<([A-Z][A-Z0-9_]+)>|\{\{([A-Z][A-Z0-9_]+)\}\}", body)}
                 self.assertEqual(used - table_keys - runtime, set())
                 self.assertEqual(table_keys - used, set(), "a table row for a placeholder the brief never uses")
-                self.assertEqual({k for k in table_keys if k not in project_keys} - {"TASK", "PR_NO"} - {"DEFAULT_BRANCH"}, set())
+                self.assertEqual({k for k in table_keys if k not in project_keys} - {"TASK", "PR_NO", "OUTCOME", "OUTCOME_LABEL"} - {"DEFAULT_BRANCH"}, set())
         for key in ("INBOX_ISSUE", "INBOX_LABEL", "BUNDLE_LABEL", "TIER_1_LABEL", "TIER_2_LABEL", "TIER_3_LABEL"):
             self.assertIn(key, project_keys)
             self.assertIn(key, fb.table_keys(BRIEFS / "issue-session.md"))
             self.assertIn(key, fb.table_keys(BRIEFS / "triage-session.md"))
+        self.assertIn("OUTCOME_LABEL_PREFIX", project_keys)
+        for kind in ("issue", "outcome"):
+            self.assertIn("OUTCOME_LABEL_PREFIX", fb.table_keys(BRIEFS / f"{kind}-session.md"))
+        self.assertEqual(set(fb.BRIEFS), {"issue", "maintainer", "triage", "outcome"})
 
     def test_maintainer_brief_fills_pr_number(self):
         self.run_script("init", str(self.repo))
@@ -242,10 +273,10 @@ class FillBriefTest(unittest.TestCase):
         text = re.sub(rf"^{key}=.*\n", "", self.config.read_text(), flags=re.M)
         self.config.write_text(text if value is None else text + f"{key}={value}\n")
 
-    def reference(self, kind, number):
-        """The brief file without its maintainer blocks, filled the way a project file fills it."""
+    def reference(self, kind, number, block_values=SESSION_PROJECT):
+        """The brief file without the blocks that `block_values` drop, filled the way a project file fills it."""
         values = {**fb.read_config(self.config), "TASK": f"Issue #{number}", "PR_NO": str(number)}
-        body = without_maintainer_blocks((BRIEFS / f"{kind}-session.md").read_text())
+        body = without_maintainer_blocks((BRIEFS / f"{kind}-session.md").read_text(), block_values)
         for key in fb.table_keys(BRIEFS / f"{kind}-session.md"):
             body = body.replace(f"<{key}>", values[key]).replace(f"{{{{{key}}}}}", values[key])
         return body.lstrip("\n")
@@ -320,6 +351,193 @@ class FillBriefTest(unittest.TestCase):
                 resolve(broken, values)
         with self.assertRaises(SystemExit):
             resolve("<!-- if NOPE=1 -->\nm\n<!-- endif -->\n", values)
+
+    # --- outcomes: the Outcomes section of the project's roadmap, ORDER, MODE and the outcome brief ---
+
+    def write_roadmap(self, text):
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs" / "roadmap.md").write_text(text)
+
+    def outcomes_project(self, roadmap=ROADMAP_WITH_OUTCOMES):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        self.write_roadmap(roadmap)
+
+    def test_init_writes_the_outcome_label_prefix_with_its_default(self):
+        self.run_script("init", str(self.repo))
+        values = fb.read_config(self.config)
+        self.assertEqual(values["OUTCOME_LABEL_PREFIX"], "outcome:")
+        self.assertIn("# prefix of the label that puts an issue into an outcome", self.config.read_text())
+        self.assertNotIn("OUTCOME_LABEL_PREFIX", self.run_script("init", str(self.repo), "--force").stdout)  # not a TODO
+        self.complete_config()
+        self.set_key("OUTCOME_LABEL_PREFIX")  # a project file that predates the key gets the default
+        self.assertIn("complete", self.run_script("check", "demo").stdout)
+
+    def test_order_and_mode_are_derived_for_every_command(self):
+        values = {"MERGE_BY": "session", "REPO_PATH": str(self.repo), "MAIN_BRANCH": "main"}
+        self.assertEqual(fb.derive_order(values), "tier")  # no roadmap at all
+        self.write_roadmap(ROADMAP_WITHOUT_OUTCOMES)
+        self.assertEqual(fb.derive_order(values), "tier")
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        self.assertEqual(fb.derive_order(values), "outcomes")
+        self.assertEqual(fb.derive_order({**values, "MERGE_BY": "maintainer"}), "maintainer")  # the section is ignored
+        self.assertEqual(fb.derive_order({**values, "REPO_PATH": fb.TODO}), "tier")  # a checkout that is not known yet
+        # check renders every usable brief for a project whose maintainer merges: no block may meet a key that is not set
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        self.set_key("MERGE_BY", "maintainer")
+        self.assertIn("complete", self.run_script("check", "demo").stdout)
+        keys = set()
+        for brief in fb.BRIEFS.values():
+            keys |= set(re.findall(r"^<!-- if (\w+)=", brief.read_text(), re.M))
+        self.assertEqual(keys, {"MERGE_BY", "ORDER", "MODE"})
+
+    def test_issue_mode_takes_the_three_modes_and_refuses_others(self):
+        self.outcomes_project()
+        for mode in ("implement", "reconcile", "check"):
+            self.assertIn("**Issue #7**", self.run_script("issue", "demo", "7", "--mode", mode).stdout)
+        proc = self.run_script("issue", "demo", "7", "--mode", "build", expect=2)
+        self.assertIn("invalid choice: 'build'", proc.stderr)
+        self.assertEqual(self.run_script("issue", "demo", "7", "--mode", "implement").stdout, self.render("issue", "7"))
+
+    def test_the_mode_blocks_appear_only_with_their_mode(self):
+        self.outcomes_project()
+        marks = {"reconcile": "**Mode: reconcile.**", "check": "**Mode: integrated check.**"}
+        for mode in ("implement", "reconcile", "check"):
+            with self.subTest(mode=mode):
+                text = self.run_script("issue", "demo", "7", "--mode", mode).stdout
+                for other, mark in marks.items():
+                    self.assertEqual(mark in text, other == mode)
+                self.assertNotIn("<!--", text)
+                self.assertNotIn("{{", text)
+                self.assertEqual(text, self.reference("issue", "7", {"MERGE_BY": "session", "ORDER": "outcomes", "MODE": mode}))
+                self.assertTrue(text.startswith("You are the issue session for demo-project"))
+        self.assertIn("pattern \"Evidence comment\"", self.run_script("issue", "demo", "7", "--mode", "check").stdout)
+
+    def test_a_mode_other_than_implement_needs_an_outcomes_project(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        for roadmap in (None, ROADMAP_WITHOUT_OUTCOMES):
+            if roadmap:
+                self.write_roadmap(roadmap)
+            for mode in ("reconcile", "check"):
+                self.assertIn("needs MERGE_BY=session and an Outcomes section", self.run_script("issue", "demo", "7", "--mode", mode, expect=1).stderr)
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        self.set_key("MERGE_BY", "maintainer")
+        self.assertIn("needs MERGE_BY=session and an Outcomes section", self.run_script("issue", "demo", "7", "--mode", "check", expect=1).stderr)
+        self.assertIn("**Issue #7**", self.render("issue", "7"))  # implement still works
+
+    def test_a_roadmap_with_an_outcomes_section_gets_the_outcomes_order(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        tier = self.render("issue", "7")
+        self.assertIn("The order is the tier, not the issue number", tier)
+        self.assertNotIn("projects[0].outcomes.next", tier)
+        self.assertNotIn("Evidence for outcome", tier)
+        self.write_roadmap(ROADMAP_WITHOUT_OUTCOMES)  # a roadmap without the section is the old order, character for character
+        self.assertEqual(self.render("issue", "7"), tier)
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        text = self.render("issue", "7")
+        self.assertIn("The order is the outcomes' order, not the tier", text)
+        self.assertIn("projects[0].outcomes.next", text)
+        self.assertIn("kit-status.py demo-project --json", text)
+        self.assertIn('fill-brief.py issue demo-project <N> --mode <mode> --milestone "none" --handover "after merge" --out <scratch file>', text)
+        self.assertIn("Use the brief filled in above to start a new session", text)
+        self.assertNotIn("The order is the tier, not the issue number", text)
+        self.assertNotIn("and the other values unchanged and use it to start", text)
+        self.assertIn("Evidence for outcome <id>: ", text)
+        self.assertIn("`outcome:<id>`", text)
+        self.assertEqual(text, self.reference("issue", "7", {"MERGE_BY": "session", "ORDER": "outcomes", "MODE": "implement"}))
+        self.set_key("OUTCOME_LABEL_PREFIX", "area/")
+        self.assertIn("`area/<id>`", self.render("issue", "7"))
+
+    def test_a_project_whose_maintainer_merges_ignores_the_outcomes_section(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        self.set_key("MERGE_BY", "maintainer")
+        before = {kind: self.render(kind, number) for kind, number in (("issue", "7"), ("maintainer", "42"))}
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        for kind, number in (("issue", "7"), ("maintainer", "42")):
+            self.assertEqual(self.render(kind, number), before[kind])
+        self.assertIn("the order is the issue number", before["issue"])
+        self.assertNotIn("Evidence for outcome", before["issue"])
+
+    def render_outcome(self, outcome_id="checkout", *args):
+        return self.run_script("outcome", "demo", outcome_id, *args).stdout
+
+    def test_outcome_brief_is_filled(self):
+        self.outcomes_project()
+        text = self.render_outcome()
+        self.assertTrue(text.startswith("## 1. Identity and task\n\nYou are the outcome session for demo-project (acme/demo-project"))
+        self.assertNotIn("{{", text)
+        self.assertNotIn("<!--", text)
+        self.assertNotIn("| Placeholder |", text)
+        for key in fb.table_keys(BRIEFS / "outcome-session.md"):
+            self.assertNotIn(f"<{key}>", text)
+            self.assertNotIn(f"{{{{{key}}}}}", text)
+        self.assertIn("**outcome `checkout`** (label `outcome:checkout`)", text)
+        self.assertIn("Evidence for outcome checkout: <passed | failed | partially evidenced | blocked>", text)
+        self.assertIn("kit-status.py demo-project --json", text)
+        self.assertIn("issue #34", text)
+        self.assertIn("<PR_NO>", text)  # run-time placeholders stay
+        values = fb.read_config(self.config)
+        body = (BRIEFS / "outcome-session.md").read_text().split("\n---\n", 1)[1]
+        for key in fb.table_keys(BRIEFS / "outcome-session.md"):
+            value = {"OUTCOME": "checkout", "OUTCOME_LABEL": "outcome:checkout"}.get(key) or values[key]
+            body = body.replace(f"<{key}>", value).replace(f"{{{{{key}}}}}", value)
+        self.assertEqual(text, body.lstrip("\n"))
+        self.assertIn("**outcome `wishlist`** (label `outcome:wishlist`)", self.render_outcome("wishlist"))
+        self.set_key("OUTCOME_LABEL_PREFIX", "area/")
+        self.assertIn("(label `area/checkout`)", self.render_outcome())
+        out = Path(self.tmp.name) / "outcome-brief.md"
+        self.run_script("outcome", "demo", "checkout", "--out", str(out))
+        self.assertEqual(out.read_text(), self.render_outcome())
+
+    def test_outcome_brief_runs_from_any_directory_and_by_checkout_path(self):
+        self.outcomes_project()
+        text = self.render_outcome()
+        for cwd, args in ((self.repo, ("outcome", "checkout")), (self.tmp.name, ("outcome", str(self.repo), "checkout"))):
+            proc = subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env, cwd=cwd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, text)
+
+    def test_outcome_brief_is_refused_without_an_outcome_to_work(self):
+        self.outcomes_project()
+        proc = self.run_script("outcome", "demo", "payments", expect=1)
+        self.assertIn("no outcome 'payments'", proc.stderr)
+        self.assertIn("outcomes: checkout, wishlist", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        for roadmap in (ROADMAP_WITHOUT_OUTCOMES, None):
+            if roadmap:
+                self.write_roadmap(roadmap)
+            else:
+                (self.repo / "docs" / "roadmap.md").unlink()
+            proc = self.run_script("outcome", "demo", "checkout", expect=1)
+            self.assertIn("has no Outcomes section in docs/roadmap.md", proc.stderr)
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        self.set_key("MERGE_BY", "maintainer")
+        proc = self.run_script("outcome", "demo", "checkout", expect=1)
+        self.assertIn("outcome needs MERGE_BY=session", proc.stderr)
+        self.assertNotIn("Outcomes section", proc.stderr)
+        self.assertIn("complete", self.run_script("check", "demo").stdout)  # check leaves the unusable brief out
+        self.assertFalse(fb.usable("outcome", {"MERGE_BY": "maintainer"}))
+        self.assertTrue(fb.usable("outcome", {"MERGE_BY": "session"}))
+        self.set_key("MERGE_BY", "session")
+        self.set_key("INBOX_ISSUE", "TODO")  # the brief names the inbox for its triage rule, as the issue brief does
+        self.assertIn("missing or TODO: INBOX_ISSUE", self.run_script("outcome", "demo", "checkout", expect=1).stderr)
+
+    def evidence_block(self, brief):
+        match = re.search(r"```text\n(Evidence for outcome .*?)```", (BRIEFS / brief).read_text(), re.S)
+        self.assertIsNotNone(match, brief)
+        return match.group(1).splitlines()
+
+    def test_the_evidence_comment_reads_the_same_in_both_briefs(self):
+        issue, outcome = self.evidence_block("issue-session.md"), self.evidence_block("outcome-session.md")
+        self.assertEqual(issue[1:], outcome[1:])
+        self.assertEqual([line.split(":")[0] for line in outcome[1:]],
+                         ["- Issue/PR", "- Candidate SHA", "- Evidence", "- Observed", "- Blocker", "- Next action"])
+        self.assertTrue(issue[0].startswith("Evidence for outcome <id>: "))
+        self.assertTrue(outcome[0].startswith("Evidence for outcome <OUTCOME>: "))
 
 
 if __name__ == "__main__":

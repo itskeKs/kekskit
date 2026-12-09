@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fill a session brief with a project's values.
 
-The two briefs in this folder start with a placeholder table. This script reads that table,
+The briefs in this folder start with a placeholder table. This script reads that table,
 takes the values from a per-project file outside the repository
 (~/.config/project-kit/briefs/<project>.env) and prints everything below the brief's `---`
 with the placeholders filled in, optionally straight into the clipboard. Placeholders a
@@ -9,9 +9,10 @@ session fills at run time (such as <PR_NO> in the issue brief) are not in the ta
 
     fill-brief.py init [<repo-path>]                    write the project file with derived values and TODOs
     fill-brief.py check [<project>]                     list keys that are still missing or TODO
-    fill-brief.py issue [<project>] <issue-no> [--milestone T] [--handover "after merge"|"after PR"] [--copy]
+    fill-brief.py issue [<project>] <issue-no> [--milestone T] [--handover "after merge"|"after PR"] [--mode implement|reconcile|check] [--copy]
     fill-brief.py maintainer [<project>] <pr-no> [--copy]
     fill-brief.py triage [<project>] [--copy]
+    fill-brief.py outcome [<project>] <outcome-id> [--copy]
 
 <project> is a checkout path or a project name that matches one file in the config folder
 (a unique part of the name is enough, e.g. "shop"). Left out, it is the project whose
@@ -23,6 +24,13 @@ derived defaults. Nothing here touches the repository.
 The triage brief takes no number: it empties the project's inbox issue. A project with MERGE_BY=maintainer
 has no inbox (its sessions post nothing), so `triage` refuses it.
 
+The outcome brief works one outcome of the Outcomes section of the project's docs/roadmap.md (format:
+outcomes.py) as the orchestrator, issue after issue. `outcome` refuses a project with MERGE_BY=maintainer,
+a roadmap without that section and an id that is not one of its outcomes (it names the known ones).
+`issue --mode` (default implement) tells the issue session how its issue is worked: build it, reconcile it
+with what is already there, or run the integrated check of a parent; reconcile and check need a project
+with an Outcomes section.
+
 The briefs hold conditional blocks, each marker on a line of its own, no nesting:
 
     <!-- if MERGE_BY=maintainer -->
@@ -31,8 +39,14 @@ The briefs hold conditional blocks, each marker on a line of its own, no nesting
     text kept for every other value (optional; without it nothing is kept)
     <!-- endif -->
 
+A block may key on MERGE_BY (the project file), on ORDER or on MODE (both derived here, set for every
+command). ORDER says how the next issue is picked: `maintainer` for MERGE_BY=maintainer, else `outcomes`
+when the roadmap on origin/<MAIN_BRANCH> (else in the checkout) has an Outcomes section, else `tier`.
+MODE is the `issue --mode` value, `implement` for every other command.
+
 The marker lines are dropped and one branch stays, so with MERGE_BY=session (the default, also for a
-project file without the key) a brief renders exactly as it did before the blocks existed.
+project file without the key), a roadmap without an Outcomes section and `--mode implement` a brief
+renders exactly as it did before the blocks existed.
 """
 
 import argparse
@@ -44,9 +58,13 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # outcomes.py lies next to this script, whatever the current directory is
+
+import outcomes  # noqa: E402
+
 KIT_PATH = HERE.parent.parent
 BRIEFS = {"issue": HERE / "issue-session.md", "maintainer": HERE / "maintainer-session.md",
-          "triage": HERE / "triage-session.md"}
+          "triage": HERE / "triage-session.md", "outcome": HERE / "outcome-session.md"}
 CONFIG_DIR = Path(os.environ.get("PROJECT_KIT_CONFIG", Path.home() / ".config" / "project-kit")) / "briefs"
 TODO = "TODO"
 MERGE_BY_VALUES = ("session", "maintainer")
@@ -88,6 +106,7 @@ PROJECT_KEYS = [
     ("TIER_1_LABEL", "label for tier 1, launch blocker"),
     ("TIER_2_LABEL", "label for tier 2, before launch"),
     ("TIER_3_LABEL", "label for tier 3, after launch"),
+    ("OUTCOME_LABEL_PREFIX", "prefix of the label that puts an issue into an outcome (prefix + outcome id); used only when docs/roadmap.md has an Outcomes section"),
 ]
 
 # Keys that have a sensible value without asking; a project file that does not name them gets these.
@@ -102,6 +121,7 @@ DEFAULTS = {
     "TIER_1_LABEL": "tier:1",
     "TIER_2_LABEL": "tier:2",
     "TIER_3_LABEL": "tier:3",
+    "OUTCOME_LABEL_PREFIX": outcomes.DEFAULT_LABEL_PREFIX,
 }
 
 
@@ -267,9 +287,44 @@ def inbox_error(values):
     return f"INBOX_ISSUE must be the issue number without '#', is {value!r}"
 
 
+UNUSABLE = {
+    "triage": "triage needs MERGE_BY=session: a project whose maintainer merges has no inbox, its sessions post nothing",
+    "outcome": "outcome needs MERGE_BY=session: a project whose maintainer merges has no outcome view, its sessions post nothing",
+}
+
+
 def usable(kind, values):
-    """Whether the project can use this brief: a project whose maintainer merges has no inbox to triage."""
-    return not (kind == "triage" and values["MERGE_BY"] != "session")
+    """Whether the project can use this brief: a project whose maintainer merges has no inbox to triage and no
+    outcome to work."""
+    return not (kind in UNUSABLE and values["MERGE_BY"] != "session")
+
+
+def load_queue(values):
+    """(Queue, source) of the project's Outcomes section; (None, '') for a project that merges by maintainer or whose
+    checkout is not known yet."""
+    repo = values.get("REPO_PATH", TODO)
+    if values["MERGE_BY"] != "session" or repo in ("", TODO):
+        return None, ""
+    return outcomes.load(repo, values.get("MAIN_BRANCH", ""))
+
+
+def derive_order(values):
+    """How the next issue is picked: `maintainer`, `outcomes` (the roadmap has an Outcomes section) or `tier`."""
+    if values["MERGE_BY"] == "maintainer":
+        return "maintainer"
+    return "outcomes" if load_queue(values)[0] is not None else "tier"
+
+
+def outcome_error(values):
+    """Why the outcome brief cannot be filled for values['OUTCOME'], or ''."""
+    queue, source = load_queue(values)
+    if queue is None:
+        return (f"{values['REPO_PATH']} has no Outcomes section in docs/roadmap.md"
+                f"{f' (read {source})' if source else ''}: outcomes need one, see the docstring of {HERE / 'outcomes.py'}")
+    if queue.outcome(values["OUTCOME"]) is None:
+        known = ", ".join(o.id for o in queue.outcomes) or "none"
+        return f"no outcome {values['OUTCOME']!r} in the Outcomes section of {source}; outcomes: {known}"
+    return ""
 
 
 def brief_body(kind, values):
@@ -277,7 +332,9 @@ def brief_body(kind, values):
     if merge_by_error(values):
         sys.exit(merge_by_error(values))
     if not usable(kind, values):
-        sys.exit("triage needs MERGE_BY=session: a project whose maintainer merges has no inbox, its sessions post nothing")
+        sys.exit(UNUSABLE[kind])
+    if kind == "outcome" and outcome_error(values):
+        sys.exit(outcome_error(values))
     return resolve_conditionals(BRIEFS[kind].read_text().split("\n---\n", 1)[1], values)
 
 
@@ -320,16 +377,18 @@ def main(argv=None):
     p_init.add_argument("--force", action="store_true", help="overwrite an existing project file")
     p_check = sub.add_parser("check", help="list keys that are still missing or TODO")
     p_check.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
-    for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None)):
+    for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None), ("outcome", "outcome_id")):
         p = sub.add_parser(kind, help=f"fill the {kind} brief")
         p.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
         if number:
-            p.add_argument(number, type=int)
+            p.add_argument(number, type=str if kind == "outcome" else int)
         p.add_argument("--copy", action="store_true", help="copy the brief to the clipboard instead of printing it")
         p.add_argument("--out", help="write the brief to this file")
         if kind == "issue":
             p.add_argument("--milestone", help="milestone the next issue comes from, or 'none'")
             p.add_argument("--handover", choices=["after merge", "after PR"], help="when the successor session starts")
+            p.add_argument("--mode", choices=outcomes.MODES, default="implement",
+                           help="how the issue is worked: implement (default), reconcile or check; the last two need an Outcomes section")
     args = parser.parse_args(argv)
     if args.cmd == "init":
         repo = Path(args.repo).expanduser().resolve()
@@ -350,6 +409,8 @@ def main(argv=None):
         return
 
     values = {**{k: DEFAULTS.get(k, TODO) for k, _ in PROJECT_KEYS}, **read_config(path)}
+    values["MODE"] = getattr(args, "mode", "implement")  # derived, set for every command: blocks on MODE and ORDER always resolve
+    values["ORDER"] = derive_order(values)
     if args.cmd == "check":
         if merge_by_error(values):
             sys.exit(f"{path}: {merge_by_error(values)}")
@@ -364,6 +425,8 @@ def main(argv=None):
         return
 
     if args.cmd == "issue":
+        if args.mode != "implement" and values["ORDER"] != "outcomes":
+            sys.exit(f"--mode {args.mode} needs MERGE_BY=session and an Outcomes section in docs/roadmap.md: the modes come from it")
         values["TASK"] = f"Issue #{args.issue_no}"
         if args.milestone:
             values["MILESTONE"] = args.milestone
@@ -371,6 +434,9 @@ def main(argv=None):
             values["HANDOVER"] = args.handover
     elif args.cmd == "maintainer":
         values["PR_NO"] = str(args.pr_no)
+    elif args.cmd == "outcome":
+        values["OUTCOME"] = args.outcome_id
+        values["OUTCOME_LABEL"] = values["OUTCOME_LABEL_PREFIX"] + args.outcome_id
     text = fill(args.cmd, values)
 
     if args.out:
