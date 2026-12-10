@@ -6,7 +6,7 @@ $PROJECT_KIT_CONFIG/briefs/*.env, the same files fill-brief.py uses) and, read-o
 and git what is going on: open PRs/MRs with CI state and the latest kit marker from their comments,
 open issues with their flags, the findings intake (issues created and closed in the last seven days,
 open lines on the inbox issue, open bundles, open items per tier), the worktrees `<repo>-issue-N` /
-`<repo>-review-N`, and the merge, acceptance and triage locks in /tmp. A final section "Needs you"
+`<repo>-review-N`, and the merge, acceptance, triage and consolidate locks in /tmp. A final section "Needs you"
 collects what only the owner can resolve.
 
     kit-status.py [project ...] [--json] [--no-issues]
@@ -911,8 +911,8 @@ def collect_locks(project, now, lock_dir, open_prs=None):
         except OSError:
             fallback = None
         name = os.path.basename(path)[len(project.name) + 1:]
-        # a triage lock names the inbox issue, not a PR: only its age can make it stale
-        state = lock_state(info, now, project.lock_max, fallback=fallback, open_prs=None if name == "triage.lock" else open_prs)
+        # a triage or consolidate lock names the inbox issue, not a PR: only its age can make it stale
+        state = lock_state(info, now, project.lock_max, fallback=fallback, open_prs=None if name in ("triage.lock", "consolidate.lock") else open_prs)
         locks.append({"name": os.path.basename(path)[len(project.name) + 1:], "path": path, **state})
     return locks
 

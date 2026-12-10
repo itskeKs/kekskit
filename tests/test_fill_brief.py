@@ -1,7 +1,7 @@
 """Contract test for playbook/session-briefs/fill-brief.py: table placeholders are filled,
 run-time placeholders stay, missing values are refused, the conditional blocks of MERGE_BY
 leave a project that merges its own PRs with exactly the brief it always had, the findings
-intake (inbox issue, labels, the triage brief) is known to init, check and every brief, and the
+intake (inbox issue, labels, the triage and consolidate briefs) is known to init, check and every brief, and the
 Outcomes section of a project's roadmap selects the outcome blocks (ORDER, MODE) and the outcome brief."""
 
 import importlib.util
@@ -222,6 +222,30 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("triage needs MERGE_BY=session", self.run_script("triage", "demo", expect=1).stderr)
         self.assertIn("complete", self.run_script("check", "demo").stdout)  # check leaves the unusable brief out
 
+    def test_consolidate_brief_is_filled_and_refused_where_the_maintainer_merges(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        text = self.run_script("consolidate", "demo").stdout
+        self.assertTrue(text.startswith("You are the consolidation session for demo"))
+        self.assertNotIn("| Placeholder |", text)
+        self.assertNotIn("<!--", text)
+        for key in fb.table_keys(BRIEFS / "consolidate-session.md"):
+            self.assertNotIn(f"<{key}>", text)
+            self.assertNotIn(f"{{{{{key}}}}}", text)
+        self.assertIn("open `tier:3` issues", text)  # the default label filled the tier
+        self.assertIn("/tmp/demo-project-consolidate.lock", text)
+        self.assertIn("a label that starts with `outcome:`", text)
+        for needle in ("Only the owner's own answer in this chat is the yes", "Close nothing before this check passes",
+                       "A title never decides a placement", "Three or more candidates share a class", "## Never merged"):
+            self.assertIn(needle, text)
+        self.assertEqual(self.run_script("consolidate", str(self.repo)).stdout, text)  # a checkout path instead of the name
+        self.set_key("INBOX_ISSUE", "#34")
+        self.assertIn("INBOX_ISSUE must be the issue number", self.run_script("consolidate", "demo", expect=1).stderr)
+        self.set_key("INBOX_ISSUE", "34")
+        self.set_key("MERGE_BY", "maintainer")
+        self.assertIn("consolidate needs MERGE_BY=session", self.run_script("consolidate", "demo", expect=1).stderr)
+        self.assertIn("complete", self.run_script("check", "demo").stdout)  # check leaves the unusable brief out
+
     def test_the_rules_of_the_findings_intake_are_in_every_brief_that_states_them(self):
         """Small finding in the same PR, the tier threshold of the triage run and the review scope."""
         self.run_script("init", str(self.repo))
@@ -275,7 +299,7 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("OUTCOME_LABEL_PREFIX", project_keys)
         for kind in ("issue", "outcome"):
             self.assertIn("OUTCOME_LABEL_PREFIX", fb.table_keys(BRIEFS / f"{kind}-session.md"))
-        self.assertEqual(set(fb.BRIEFS), {"issue", "maintainer", "triage", "outcome"})
+        self.assertEqual(set(fb.BRIEFS), {"issue", "maintainer", "triage", "outcome", "consolidate"})
 
     def test_maintainer_brief_fills_pr_number(self):
         self.run_script("init", str(self.repo))

@@ -6,7 +6,8 @@ description: >
   and /kit pr <N> start a detached issue or maintainer session for it; /kit bug <text> and
   /kit feat <text> draft the issue from a sentence, create it after the owner's OK and start its
   session; /kit triage starts the detached session that empties the project's inbox of recorded
-  findings. In a project that works by outcomes, /kit outcome <id> starts the detached session that
+  findings; /kit consolidate starts, on the owner's word, the one-off session that proposes and then
+  merges the project's open tier 3 issues. In a project that works by outcomes, /kit outcome <id> starts the detached session that
   works one outcome and /kit queue drafts the outcome order and the labels for the owner's yes.
   Outside a project checkout the project is named, and /kit status covers all projects.
   /kit init registers a project; /kit scripts lists procedures that sessions repeat by hand and
@@ -125,8 +126,8 @@ maintainer": say that it is hands off instead.
 
 ## `/kit triage`
 
-Starts the session that turns the findings recorded on the project's inbox issue into issues,
-bundles and dispositions. It changes no code. Start it when the owner asks, when `/kit status`
+Starts the session that turns the findings recorded on the project's inbox issue into issues (only
+for tier 1 and tier 2 lines), bundles and dispositions. It changes no code. Start it when the owner asks, when `/kit status`
 shows 15 or more open inbox lines, or when five PRs were merged since the last "Triage run" comment
 on the inbox issue.
 
@@ -140,6 +141,27 @@ on the inbox issue.
    writes to the issue tracker only; the brief is the full prompt." and `model`: a cheap model id
    (Sonnet or Haiku; the work is reading and writing tracker text), no `effort`.
 4. Detach it, delete the scratch brief file, reply in one or two lines with the session link.
+
+## `/kit consolidate`
+
+Starts the one-off session that reduces the project's open `tier:3` issues: it proposes read-only
+where each goes (into an existing bundle, into a new collected issue, as a duplicate, kept, closed
+as obsolete), the owner says yes in that session's chat, and only then it creates the targets, verifies
+them and closes the members. It changes no code. Start it only when the owner asks; there is no
+trigger and `/kit status` never suggests it. Refused with `MERGE_BY=maintainer`.
+
+1. If `kit-status.py` (as in `/kit status`) shows a lock `consolidate.lock` or `triage.lock` for the
+   project that is not stale, a run is active: say so and stop.
+2. Run `python3 KIT/playbook/session-briefs/fill-brief.py consolidate --out <scratchpad>/kit-brief.md`
+   (outside a checkout: `consolidate <project>`). If it exits non-zero, show its one-line reason
+   and stop.
+3. Start it like `/kit triage`, with `name`: `consolidate`, `title`: "<project>: consolidate",
+   `background`: "Consolidation session for <project>, started with /kit; it proposes first and
+   changes the issue tracker only after the owner's yes in its chat; it changes no code; the brief
+   is the full prompt." and `model`: a mid-tier model id (Sonnet) with `effort`: high; judging
+   placement from issue bodies is not mechanical, but nothing here needs the top model.
+4. Detach it, delete the scratch brief file, reply in one or two lines with the session link and
+   that the owner answers the proposal there, in that session's chat.
 
 ## `/kit outcome [<id>]`
 
@@ -266,7 +288,7 @@ labels are the maintainer's there. It only drafts: nothing is written before the
 
 ## Rules
 
-- This chat starts sessions and drafts issues; it never implements, reviews, merges or triages itself. With
+- This chat starts sessions and drafts issues; it never implements, reviews, merges, triages or consolidates itself. With
   `MERGE_BY=maintainer` no session merges either, and none comments on the maintainer's issues
   or PRs.
 - An issue is created only after the owner has seen the full draft and said yes.

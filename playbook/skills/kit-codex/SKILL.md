@@ -2,7 +2,7 @@
 name: kit
 description: >-
   Use when the user invokes /kit or $kit, including status, next, issue, pr, outcome, queue,
-  bug, feat, triage, or init, or explicitly asks to use their local Project Kit in Codex.
+  bug, feat, triage, consolidate, or init, or explicitly asks to use their local Project Kit in Codex.
 ---
 
 # Project Kit: Codex supplement
@@ -47,7 +47,7 @@ are not Codex tools. The mapping:
   Codex cannot establish the state of Claude sessions; preserve that uncertainty
   and use the original worktree/lock checks as well. Never infer that a foreign
   worktree is abandoned.
-- **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, `/kit outcome` and `/kit next`
+- **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, `/kit consolidate`, `/kit outcome` and `/kit next`
   request one new task, after the original eligibility and duplicate checks (for `/kit outcome`
   also: no running task for the same outcome). Use `list_projects`,
   match the registered `REPO_PATH` on the current host exactly, and use its
@@ -63,7 +63,7 @@ are not Codex tools. The mapping:
   file, verbatim: `<PROJECT_NAME> #<N>` at creation, and the task renames itself to
   `<PROJECT_NAME> #<N>: <issue title>` (issue) or
   `<PROJECT_NAME> #<issue>: review <PR_ABBR> <N>` (maintainer) once it has read the
-  issue; a triage task is named `<PROJECT_NAME>: triage` and an outcome task
+  issue; a triage task is named `<PROJECT_NAME>: triage`, a consolidation task `<PROJECT_NAME>: consolidate` and an outcome task
   `<PROJECT_NAME> outcome <id>` at creation, and each keeps that name. Never substitute the
   product's marketing name, a slogan or a summary of the work; `kit-status.py` and the owner match
   sessions by this prefix.

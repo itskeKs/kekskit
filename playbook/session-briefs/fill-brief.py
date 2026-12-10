@@ -12,6 +12,7 @@ session fills at run time (such as <PR_NO> in the issue brief) are not in the ta
     fill-brief.py issue [<project>] <issue-no> [--milestone T] [--handover "after merge"|"after PR"] [--mode implement|reconcile|check] [--copy]
     fill-brief.py maintainer [<project>] <pr-no> [--copy]
     fill-brief.py triage [<project>] [--copy]
+    fill-brief.py consolidate [<project>] [--copy]
     fill-brief.py outcome [<project>] <outcome-id> [--copy]
 
 <project> is a checkout path or a project name that matches one file in the config folder
@@ -23,6 +24,10 @@ derived defaults. Nothing here touches the repository.
 
 The triage brief takes no number: it empties the project's inbox issue. A project with MERGE_BY=maintainer
 has no inbox (its sessions post nothing), so `triage` refuses it.
+
+The consolidate brief takes no number either: it reduces the project's open tier 3 issues once, on the owner's word, and
+changes the tracker only after the owner's yes. A project with MERGE_BY=maintainer has no tracker of its own, so
+`consolidate` refuses it as well.
 
 The outcome brief works one outcome of the Outcomes section of the project's docs/roadmap.md (format:
 outcomes.py) as the orchestrator, issue after issue. `outcome` refuses a project with MERGE_BY=maintainer,
@@ -66,7 +71,8 @@ import outcomes  # noqa: E402
 
 KIT_PATH = HERE.parent.parent
 BRIEFS = {"issue": HERE / "issue-session.md", "maintainer": HERE / "maintainer-session.md",
-          "triage": HERE / "triage-session.md", "outcome": HERE / "outcome-session.md"}
+          "triage": HERE / "triage-session.md", "outcome": HERE / "outcome-session.md",
+          "consolidate": HERE / "consolidate-session.md"}
 CONFIG_DIR = Path(os.environ.get("PROJECT_KIT_CONFIG", Path.home() / ".config" / "project-kit")) / "briefs"
 TODO = "TODO"
 MERGE_BY_VALUES = ("session", "maintainer")
@@ -292,12 +298,13 @@ def inbox_error(values):
 UNUSABLE = {
     "triage": "triage needs MERGE_BY=session: a project whose maintainer merges has no inbox, its sessions post nothing",
     "outcome": "outcome needs MERGE_BY=session: a project whose maintainer merges has no outcome view, its sessions post nothing",
+    "consolidate": "consolidate needs MERGE_BY=session: a project whose maintainer merges has no tracker of its own, its sessions post nothing",
 }
 
 
 def usable(kind, values):
-    """Whether the project can use this brief: a project whose maintainer merges has no inbox to triage and no
-    outcome to work."""
+    """Whether the project can use this brief: a project whose maintainer merges has no inbox to triage, no
+    outcome to work and no tracker to consolidate."""
     return not (kind in UNUSABLE and values["MERGE_BY"] != "session")
 
 
@@ -380,7 +387,7 @@ def main(argv=None):
     p_init.add_argument("--force", action="store_true", help="overwrite an existing project file")
     p_check = sub.add_parser("check", help="list keys that are still missing or TODO")
     p_check.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
-    for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None), ("outcome", "outcome_id")):
+    for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None), ("outcome", "outcome_id"), ("consolidate", None)):
         p = sub.add_parser(kind, help=f"fill the {kind} brief")
         p.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
         if number:

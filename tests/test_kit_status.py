@@ -1245,18 +1245,21 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((project["intake"]["created"], project["intake"]["bundles"]), (4, 1))
         self.assertIn("    inbox: ?\n", self.run_script("demo").stdout)
 
-    def test_a_triage_lock_names_the_inbox_not_a_pr_and_goes_stale_by_age_only(self):
+    def test_a_triage_or_consolidate_lock_names_the_inbox_not_a_pr_and_goes_stale_by_age_only(self):
         stamp = (self.now - timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")  # LOCK_MAX of this project: the default, 120 minutes
-        for name in ("kitempty-triage.lock", "kitempty-merge.lock"):
+        for name in ("kitempty-triage.lock", "kitempty-consolidate.lock", "kitempty-merge.lock"):
             (self.lock_dir / name).mkdir()
             (self.lock_dir / name / "info").write_text(f"34 {stamp}\n")
         locks = {item["name"]: item for item in self.document("empty")["projects"][0]["locks"]}
         self.assertTrue(locks["merge.lock"]["stale"])  # names #34, which is no open PR, and is older than 30 minutes
         self.assertFalse(locks["triage.lock"]["stale"])
+        self.assertFalse(locks["consolidate.lock"]["stale"])
         self.assertEqual(locks["triage.lock"]["pr"], 34)
-        (self.lock_dir / "kitempty-triage.lock" / "info").write_text(f"34 {(self.now - timedelta(minutes=130)).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+        for name in ("triage", "consolidate"):
+            (self.lock_dir / f"kitempty-{name}.lock" / "info").write_text(f"34 {(self.now - timedelta(minutes=130)).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
         locks = {item["name"]: item for item in self.document("empty")["projects"][0]["locks"]}
         self.assertTrue(locks["triage.lock"]["stale"])
+        self.assertTrue(locks["consolidate.lock"]["stale"])
 
     def test_text_output_has_blocks_and_a_needs_you_section(self):
         out = self.run_script("demo").stdout
