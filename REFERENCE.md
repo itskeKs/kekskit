@@ -28,10 +28,12 @@ A change follows this path. The owner keeps a roadmap with milestones. Each back
 issue in a spec format, with a user check that says what a user does and sees. One session per
 issue takes it from claiming to merge. It works in its own worktree, writes tests red first and
 opens the PR (GitLab: MR). A fresh `verifier` agent reviews it, and the session fixes the findings
-in rounds. After the third review the scope is frozen, and findings outside it are recorded: a
-line on the open bundle of their class, on the open issue that covers them, or on the project's
-inbox issue, which a triage session later turns into issues (a blocker-category finding or a core
-journey step a user cannot finish is filed at once). A procedure of several commands that sessions
+in rounds. A small finding outside the scope is fixed in that PR and listed under "Fixed in
+passing"; every other one, and every finding after the third review, when the scope is frozen, is
+recorded: a line on the open bundle of its class, on the open issue that covers it, or on the
+project's inbox issue, which a triage session later sorts (an issue of its own only for a tier 1 or
+tier 2 line; a blocker-category finding or a core journey step a user cannot finish is filed at
+once). A procedure of several commands that sessions
 keep running by hand is recorded the same way, with the class `repeat`; the triage session turns it
 into an issue for a script and asks the owner first. As soon as its PR is open, or after its merge, the session starts a successor session for
 the next unblocked issue. Before the merge of a PR with a user check, a blind acceptance agent
@@ -144,8 +146,8 @@ If you use other tooling for these pieces, provide equivalents before you start 
    Or use the skill: `ln -s ~/Developer/project-kit/playbook/skills/kit ~/.claude/skills/kit`.
    In a chat that runs in the project checkout, `/kit init` does the same as `fill-brief.py init`.
    `/kit next` then starts the next unblocked issue, and `/kit status` shows what needs the owner.
-   `/kit issue <N>`, `/kit pr <N>`, `/kit bug <text>`, `/kit feat <text>` and `/kit triage` start other
-   sessions. `/kit scripts` searches the project once, read-only, for procedures that were run by hand
+   `/kit issue <N>`, `/kit pr <N>`, `/kit bug <text>`, `/kit feat <text>`, `/kit triage` and, once and
+   on the owner's word, `/kit consolidate` start other sessions. `/kit scripts` searches the project once, read-only, for procedures that were run by hand
    at least twice and lists them; a script is built only from an issue the owner agreed to. A project
    that wants to work by outcomes drafts them with `/kit queue` and starts the session of one with
    `/kit outcome <id>` ([Outcomes](#outcomes)). Before the first session, set up the findings intake once per project: the labels, the
@@ -176,7 +178,8 @@ playbook/
   acceptance.md           user check, blind acceptance agent, owner's acceptance
   codex-briefs.md         what a Codex brief contains and why runs fail
   session-briefs/         issue-session.md, maintainer-session.md, triage-session.md,
-                          outcome-session.md, fill-brief.py, kit-status.py, outcomes.py
+                          consolidate-session.md, outcome-session.md, fill-brief.py, kit-status.py,
+                          outcomes.py
   skills/kit/             the /kit skill for Claude Code
   skills/kit-codex/       supplement that runs the same commands as $kit in Codex
 kit/global/               global layer: agents/ (scout, builder, verifier, architect), orchestration-policy.md
@@ -208,7 +211,7 @@ Kit files carry two kinds of placeholders.
 | Project | `{{PROJECT_NAME}}`, `{{PROJECT_ONE_LINER}}`, `{{REPO}}`, `{{OWNER}}`, `{{STACK}}`, `{{LICENSE}}`, `{{SOFTWARE_LANGUAGE}}`, `{{TEST_CMD}}`, `{{LINT_CMD}}`, `{{TEST_DB}}`, `{{SUITE_DURATION}}`, `{{LOCK_RULE}}`, `{{UI_EVIDENCE}}`, `{{ACCEPTANCE_ENV}}`, `{{PRODUCTION_TABOOS}}`, `{{BLOCKER_CATEGORIES}}`, `{{CI_IMAGE}}`, `{{DEPLOY_TARGET}}`, `{{PERSONA}}`, `{{SAMPLE_DATA}}`, `{{JOURNEY_TITLE}}` | The onboarding session, from the `/rpa-init` report and the owner |
 
 `{{BLOCKER_CATEGORIES}}` names the finding categories that are still fixed after the scope
-freeze and that a triage run never dismisses. `{{LOCK_RULE}}`, `{{SUITE_DURATION}}`, `{{UI_EVIDENCE}}`
+freeze, never fixed in passing, never dismissed by a triage run and never merged by a consolidation run. `{{LOCK_RULE}}`, `{{SUITE_DURATION}}`, `{{UI_EVIDENCE}}`
 and `{{BLOCKER_CATEGORIES}}` also appear in the session briefs.
 
 ### Keys for the findings intake
@@ -219,7 +222,7 @@ the defaults, and a project file that does not name a key with a default gets th
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `INBOX_ISSUE` | none, must be set | Number of the project's one standing inbox issue, without `#`. Needed by all three briefs, except with `MERGE_BY=maintainer`, where nothing is recorded on the tracker |
+| `INBOX_ISSUE` | none, must be set | Number of the project's one standing inbox issue, without `#`. Needed by the issue, maintainer, triage and consolidate briefs, except with `MERGE_BY=maintainer`, where nothing is recorded on the tracker |
 | `INBOX_LABEL` | `inbox` | Label of the inbox issue |
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |
 | `TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL` | `tier:1`, `tier:2`, `tier:3` | The work order: launch blocker, before launch, after launch. The next issue is picked by tier; an issue without one of these labels, and the inbox, are never picked |
@@ -375,6 +378,7 @@ unassigned issues as the kind `unassigned`.
 | Command | What it does |
 | --- | --- |
 | `fill-brief.py issue [<project>] <N> --mode implement\|reconcile\|check` | the issue brief for that mode; in a project with a section its order and evidence steps follow the outcome logic, otherwise the brief is the tier brief as before |
+| `fill-brief.py consolidate [<project>]` | the brief of the consolidation session ([consolidate-session.md](playbook/session-briefs/consolidate-session.md)); refuses with `MERGE_BY=maintainer`. `/kit consolidate` starts it, once and on the owner's word: it proposes read-only, changes the tracker only after the owner's yes in its chat, and holds `/tmp/<project>-consolidate.lock` while it applies |
 | `fill-brief.py outcome [<project>] <id>` | the brief of the outcome session ([outcome-session.md](playbook/session-briefs/outcome-session.md)); refuses without a section, for an unknown id and with `MERGE_BY=maintainer` |
 | `/kit queue` | a read-only draft of the section and the labels for a backlog; nothing is written before the owner's yes |
 | `/kit outcome [<id>]` | starts the outcome session, `outcome-<id>`, one per outcome |
@@ -420,6 +424,35 @@ rules at session start, the scoped rules before `apply_patch`, `Edit` or `Write`
 tests, prohibitions on push, merge and production, and a short report. They apply to the mixed
 setup, where a Claude Code session hands implementation to Codex through `codex-task`.
 
+## Porting a change to a bootstrapped project
+
+`bootstrap.sh` never overwrites, so a change to a copied file reaches a project only when someone
+ports it. Briefs, scripts and the `/kit` skill are not copied: `git pull` in the kit checkout
+updates them. For the findings rules (the small finding fixed in the same PR, the tier threshold of
+the triage run, the review scope, the consolidation run) a project does this, in one commit:
+
+1. `AGENTS.md`, section "Work comes from issues": replace the bullet "A finding outside the scope is
+   recorded, never extra code ..." by the two bullets of `kit/common/AGENTS.md` that start "A small
+   finding outside the scope is fixed ..." and "Every other finding outside the scope is recorded
+   ...", add the bullet "A fresh review covers ..." before "Three rounds, then freeze", and add
+   ", except for the small finding below" to the scope bullet after "do not refactor neighbours in
+   passing". Fill the placeholders as the project's own file does (`{{HOST_PR_ABBR}}`,
+   `{{HOST_ISSUE_TEMPLATE}}`).
+2. The PR template (`.github/PULL_REQUEST_TEMPLATE.md`, GitLab
+   `.gitlab/merge_request_templates/Default.md`): add the section "Fixed in passing" from
+   `kit/github/repo/` or `kit/gitlab/repo/` between "Scenarios and tests" and "User check".
+3. `CONTRIBUTING.md`, "Opening a pull request" (or merge request): add the sentence on "Fixed in
+   passing" from `kit/common/CONTRIBUTING.md`.
+4. A project that mirrors these `AGENTS.md` bullets into its own rule files (`.claude/rules/`,
+   `.cursor/rules/`) changes both trees in the same commit and runs `make test-agent-rules`.
+5. The project file `~/.config/project-kit/briefs/<project>.env` needs no new key. Check with
+   `playbook/session-briefs/fill-brief.py check <project>`.
+
+`git -C <KIT_PATH> diff <old>..HEAD -- kit/common kit/github kit/gitlab` shows exactly these copied
+files, where `<old>` is the kit commit the project was last synchronised with. A project with a
+grown tier 3 backlog then runs `/kit consolidate` once, in a chat in its checkout; the session
+proposes first and changes nothing before the owner's yes.
+
 ## Tests
 
 ```bash
@@ -436,8 +469,8 @@ creates nothing and bad arguments. It never touches your real `~/.claude`.
 `glab`. It checks a complete machine, a missing login, the `GITLAB_HOST` hand-over, the fix lines
 for a missing global layer, that a run changes nothing and that no output of the host CLI is
 printed.
-`tests/test_fill_brief.py` covers `fill-brief.py`, including the triage brief, the outcome brief and
-the intake keys.
+`tests/test_fill_brief.py` covers `fill-brief.py`, including the triage, consolidate and outcome
+briefs, the intake keys and the sentences of the findings rules in the briefs.
 `tests/test_kit_status.py` covers `kit-status.py` offline, with fake `gh` and `glab`, including the
 intake numbers and the outcome view. `tests/test_outcomes.py` covers `outcomes.py`: the section
 format and its refusals, the evidence records and the pick with its skip reasons. ShellCheck

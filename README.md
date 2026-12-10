@@ -15,8 +15,10 @@ with Codex, on GitHub or GitLab.
 - **Acceptance from the user's side.** Every issue says what a user does and sees afterwards. An
   agent that never sees the code tries exactly that before the merge. Per milestone, you accept.
 - **A backlog that does not flood.** What a review or an acceptance run finds outside the issue's
-  scope is written down once, as one line, instead of becoming an issue each time. A triage run
-  turns the collected lines into work. See [Findings, bundles and the inbox](#findings-bundles-and-the-inbox).
+  scope is fixed on the spot when it is small and in a file the pull request changes anyway, else
+  written down once, as one line, instead of becoming an issue each time. A triage run opens an
+  issue only for urgent lines and collects the rest in bundles. See
+  [Findings, bundles and the inbox](#findings-bundles-and-the-inbox).
 - **Agents that do not waste tokens.** A subagent gets one task and is not carried from task to
   task: every step of a resumed agent sends its whole context again. What sessions do by hand
   again and again is recorded, and after your yes it becomes a script that every later session
@@ -40,7 +42,8 @@ with Codex, on GitHub or GitLab.
 - **`/kit` in Claude Code, `$kit` in Codex.** `/kit status` shows what is running and what waits for
   you, how many issues were opened and closed in the last seven days, how full the inbox is and how
   many issues are open per tier. `/kit next` starts the next issue by tier. `/kit bug <text>` turns
-  a sentence into an issue and starts its session. `/kit triage` empties the inbox. `/kit scripts`
+  a sentence into an issue and starts its session. `/kit triage` empties the inbox.
+  `/kit consolidate` merges a grown tier 3 backlog, once and only after your yes. `/kit scripts`
   lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes
   of a backlog for your yes, and `/kit outcome <id>` starts the session that works one of them. The
   sessions themselves run as Claude Code sessions or as Codex threads.
@@ -53,7 +56,15 @@ becomes an issue the moment it is seen, the backlog grows faster than it is work
 is the same defect at another place. The kit therefore separates writing a finding down from filing
 an issue.
 
-- **Every confirmed finding is recorded once.** The session that confirmed it adds one line with the
+- **A small finding is fixed in the same pull request.** Only when it is a defect the session
+  confirmed, in a file the pull request changes for its own issue; all such fixes of the pull
+  request together stay at about 20 changed lines, tests included; it needs no migration, route,
+  field, parameter or configuration key and changes no behaviour of an existing route or API
+  contract; it is in none of your blocker categories and touches no risky area (migrations,
+  permissions, data isolation, money, audit rules, personal data, authentication, backup and
+  restore, security, paid external calls). When in doubt it is recorded. The pull request lists
+  it under "Fixed in passing".
+- **Every other confirmed finding is recorded once.** The session that confirmed it adds one line with the
   place, what was seen and the commit:
   ```text
   - [ ] <class or ?> | <screen or file:line> | <what was seen> | <SHA> | PR #<n>
@@ -66,10 +77,19 @@ an issue.
   Beyond that a session files at most one new issue per pull request.
 - **A triage run empties the inbox.** `/kit status` suggests it when the inbox holds 15 or more open
   lines; five merged pull requests since the last run also make it due. It runs on a cheap model and
-  changes no code. Every line gets a recorded result and is ticked: a new issue, appended to a
-  bundle (three or more lines of one kind open a new bundle), covered by an existing issue, or
-  dismissed with a reason. A line in a blocker category is never dismissed. Nothing disappears
-  without a trace.
+  changes no code. Every line gets a recorded result and is ticked: a new issue (only for a tier 1
+  or tier 2 line), appended to a bundle (three or more lines of one kind open a new bundle),
+  covered by an existing issue, or dismissed with a reason. A tier 3 line never becomes an issue
+  of its own. A line in a blocker category is never dismissed. Nothing disappears without a trace.
+- **A review looks at the change.** The fresh reviewer covers the diff and the code the diff calls or
+  whose behaviour it changes. Anything beyond that is reported only in a blocker category, as a
+  security or data-loss defect, or as a core-journey step a user cannot finish.
+- **A grown backlog is consolidated once, with your yes.** `/kit consolidate` starts a session that
+  proposes, read-only, where each open tier 3 issue goes: into an existing bundle, into a new collected
+  issue (three or more of one class or flow), as a duplicate, kept, or closed as obsolete. You see the
+  list and say yes; only then it creates each target, verifies it and closes the members with a
+  comment that points to it. Blocker issues, issues with a migration, an open question, a pull
+  request or work in progress, and the inbox are never merged.
 - **What repeats becomes a script, after you said yes.** A session that runs the same procedure of
   several commands by hand that an earlier session already ran records it as a line with the class
   `repeat`. The triage run turns it into an issue and asks you "Build this script?"; `/kit status`
@@ -82,6 +102,14 @@ an issue.
 
 A pull request's merge comment names what was recorded where, so you can follow every finding from
 the run that saw it to the issue that fixes it.
+
+## Updating a project that already uses the kit
+
+The briefs, the scripts and the `/kit` skill are read from the kit checkout: `git pull` there is
+enough for them. The files the bootstrap copied into a project are never overwritten, so the rules
+above reach its `AGENTS.md`, its pull request or merge request template and its `CONTRIBUTING.md`
+only when someone ports them. The steps are in
+[REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project).
 
 ## What you do
 

@@ -178,9 +178,10 @@ the image to the host's registry.
 
 ## 8 Findings intake (once per project)
 
-Sessions do not file an issue per finding of a review or an acceptance run: they record it as one
-comment line on the open bundle of its class, on the open issue that covers it, or on a standing
-inbox issue, and a triage run later turns the lines into issues
+Sessions do not file an issue per finding of a review or an acceptance run: a small one is fixed in
+their own PR/MR, any other they record as one comment line on the open bundle of its class, on the
+open issue that covers it, or on a standing inbox issue, and a triage run later sorts the lines (an
+issue of its own only for a tier 1 or tier 2 line)
 ([workflow.md](playbook/workflow.md), "Findings: record first, triage later"). The briefs refuse
 to fill until the project has these four things. Skip the step for a repository whose maintainer
 merges (`MERGE_BY=maintainer`): its sessions post nothing on the tracker.
@@ -222,6 +223,10 @@ script?" as a blocking question on that issue; `/kit status` shows it under "Nee
 with a comment headed "Owner decision"; a no is remembered, and later lines for the same procedure
 are dismissed. For a project that already has a history, `/kit scripts` does this search once
 over its documents and the comments of its last merged PRs and shows you the candidates.
+
+A project that arrives with a large open backlog of tier 3 issues runs `/kit consolidate` once
+after this step: a session proposes, read-only, which of them merge into a bundle or a new
+collected issue, which are duplicates or obsolete, and changes the tracker only after your yes.
 
 ## 9 Working by outcomes (optional)
 
@@ -267,7 +272,8 @@ link it once with `ln -s <KIT_PATH>/playbook/skills/kit ~/.claude/skills/kit`, r
 with `/kit init` and complete the TODO values it names, then `/kit next` starts the next unblocked
 issue by tier (in a project with an Outcomes section, step 9: by outcome, and `/kit outcome <id>`
 starts a session for a whole outcome) as a detached session, `/kit pr <N>` a maintainer session,
-`/kit triage` a triage session for the inbox, `/kit bug <text>` or
+`/kit triage` a triage session for the inbox, `/kit consolidate` (once, on your word) the
+consolidation session for a grown tier 3 backlog, `/kit bug <text>` or
 `/kit feat <text>` drafts an issue from a sentence and starts it after your OK, `/kit scripts` lists
 procedures that sessions repeat by hand and that could become scripts, and `/kit status`
 shows the project's PRs, issues, worktrees and locks and what needs you. Outside a checkout the commands take
@@ -297,11 +303,14 @@ of delegating to `codex-task`, and a finished task is not archived automatically
    session starts it itself after its merge.
 3. The [triage session](playbook/session-briefs/triage-session.md) for the inbox issue, with
    `playbook/session-briefs/fill-brief.py triage <repo-path> --copy`: it records a disposition next
-   to every open line, creates bundles and issues with a tier and changes no code.
+   to every open line, creates bundles and issues (for tier 1 and tier 2 lines) with a tier and changes no code.
 4. The [outcome session](playbook/session-briefs/outcome-session.md), only for a project with an
    Outcomes section (step 9), with `playbook/session-briefs/fill-brief.py outcome <repo-path> <id>
    --copy`: it works the issues of one outcome with a fresh subagent per task and merges them one
    after the other.
+5. The [consolidation session](playbook/session-briefs/consolidate-session.md), once and only on
+   your word, with `playbook/session-briefs/fill-brief.py consolidate <repo-path> --copy`: it
+   proposes how the open tier 3 issues merge, and changes the tracker only after your yes in its chat.
 
 For a repository whose PRs someone else merges (an upstream project), set `MERGE_BY=maintainer` in
 the project file (`session` is the default). The briefs then hold their maintainer-mode blocks:
