@@ -39,4 +39,5 @@ what remains. Delete lines that do not apply. -->
 
 ## Out of scope
 
-<!-- What this issue deliberately does not do, and where it belongs instead (issue link). -->
+<!-- What this issue deliberately does not do, and where it belongs instead (issue link).
+     Name every excluded place with its reason; "other places" or "elsewhere" is not an entry. -->

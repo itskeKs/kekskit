@@ -88,6 +88,13 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
 - Cut before coding: an issue that touches more than one domain mechanism (for example a
   data model plus its validation rules plus an import) is split into issues of one mechanism each,
   one {{HOST_PR_ABBR}} per issue, before the first branch exists. <!-- proven -->
+- Sweep before coding: when an issue fixes a defect that one mechanism can cause at more than one
+  place, the session searches for all places of that mechanism before the first branch and lists
+  them in the issue. Every place is either an acceptance box or named under "Out of scope" with its
+  reason; a blanket exclusion ("other places", "elsewhere", "the rest") is not a valid entry. Such
+  an issue names a guard in its acceptance (test, lint rule or check) that covers every place of
+  the class, or says why none is possible. Places that do not fit the {{HOST_PR_ABBR}} go into one
+  follow-up issue or the open bundle of the class, created with the list before the first branch.
 - A fresh review covers the {{HOST_PR_ABBR}}'s diff and the code the diff calls or whose behaviour it
   changes. A finding outside that is reported only when it falls in a blocker category, is a
   security or data-loss defect, or is a step of a core journey that a user cannot finish.
