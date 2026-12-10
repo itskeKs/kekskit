@@ -527,6 +527,13 @@ class OutcomeConfigTest(unittest.TestCase):
         self.assertEqual(ks.project_from_env({"OUTCOME_LABEL_PREFIX": "goal/"}, "stem").outcome_label_prefix, "goal/")
         self.assertEqual(ks.project_from_env({"OUTCOME_LABEL_PREFIX": "TODO"}, "stem").outcome_label_prefix, "outcome:")
 
+    def test_the_accounts_whose_evidence_counts_are_listed_in_the_project_file_and_default_to_none(self):
+        self.assertEqual(ks.project_from_env({}, "stem").evidence_authors, ())
+        self.assertEqual(ks.project_from_env({"OUTCOME_EVIDENCE_AUTHORS": "TODO"}, "stem").evidence_authors, ())
+        self.assertEqual(ks.project_from_env({"OUTCOME_EVIDENCE_AUTHORS": "owner"}, "stem").evidence_authors, ("owner",))
+        self.assertEqual(ks.project_from_env({"OUTCOME_EVIDENCE_AUTHORS": "owner, Second-Dev  bot"}, "stem").evidence_authors,
+                         ("owner", "Second-Dev", "bot"))
+
     def test_named_issues_are_every_number_the_section_mentions(self):
         queue = ks.outcomes.parse(ROADMAP + "- #20 check after #21 #22\n- ship together #30 #31\n- hold #40\n")
         self.assertEqual(ks.named_issues(queue), {11, 12, 15, 20, 21, 22, 30, 31, 40})
@@ -697,6 +704,42 @@ class DroppedIssueTest(unittest.TestCase):
         self.assertFalse(found.get("dropped", False))
 
 
+class CommentAuthorTest(unittest.TestCase):
+    """The author of a comment is carried through on both hosts: only the project's own accounts write evidence."""
+
+    def test_github_comments_carry_the_login_and_gitlab_notes_the_username(self):
+        found = ks.GitHub._comments([{"body": "x", "createdAt": "2026-11-09T10:00:00Z", "url": "u", "author": {"login": "owner"}},
+                                     {"body": "y", "createdAt": "2026-11-09T11:00:00Z", "url": "v", "author": None}])
+        self.assertEqual([comment["author"] for comment in found], ["owner", ""])
+        note = ks.GitLab._note({"id": 4, "body": "x", "created_at": "2026-11-09T10:00:00Z", "author": {"username": "owner"}})
+        self.assertEqual((note["author"], note["url"]), ("owner", "#note_4"))
+        self.assertEqual(ks.GitLab._note({"id": 5, "body": "x", "created_at": ""})["author"], "")
+
+    def test_the_authenticated_login_comes_from_the_host_and_an_empty_answer_is_an_error(self):
+        self.assertEqual(ks._login({"login": "owner"}, "login", "gh"), "owner")
+        for answer in ({}, {"login": ""}, {"login": None}, None):
+            with self.assertRaises(ks.ToolError, msg=repr(answer)):
+                ks._login(answer, "login", "gh")
+
+    def test_the_accepted_accounts_are_the_login_and_the_listed_ones_and_an_unknown_login_is_an_error_line(self):
+        project = ks.project_from_env({"OUTCOME_EVIDENCE_AUTHORS": "second"}, "demo")
+
+        class Host:
+            def __init__(self, login):
+                self.answer = login
+
+            def login(self):
+                if self.answer is None:
+                    raise ks.ToolError("gh: not logged in")
+                return self.answer
+
+        errors = []
+        self.assertEqual(ks.evidence_authors(Host("owner"), project, errors), {"owner", "second"})
+        self.assertEqual(errors, [])
+        self.assertIsNone(ks.evidence_authors(Host(None), project, errors))
+        self.assertEqual(errors, ["outcome evidence authors: gh: not logged in"])
+
+
 class OutcomeFetchTest(unittest.TestCase):
     project = ks.project_from_env({}, "demo")
 
@@ -794,8 +837,8 @@ def ago(minutes):
     return (datetime.datetime.strptime(NOW, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 ok = {{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}}
 bad = {{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"}}
-def comment(body, minutes):
-    return {{"body": body, "createdAt": ago(minutes), "url": "https://gh/c"}}
+def comment(body, minutes, author="me-login"):
+    return {{"body": body, "createdAt": ago(minutes), "url": "https://gh/c", "author": {{"login": author}}}}
 DATA = {{
   "acme/demo": {{
     "pr": [
@@ -862,7 +905,8 @@ DATA = {{
         "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}], "url": "https://gh/issues/11",
         "comments": [comment("Evidence for outcome checkout: passed\\n- Issue/PR: #11 / PR #41\\n- Candidate SHA: 1a2b3c4\\n"
                              "- Evidence: https://gh/issues/11#issuecomment-5\\n- Observed: the cart shows Total 12.50\\n"
-                             "- Blocker: none\\n- Next action: none", 90)]}},
+                             "- Blocker: none\\n- Next action: none", 90),
+                     comment("Evidence for outcome checkout: failed\\n- Blocker: none\\n- Next action: none", 10, author="stranger")]}},
       {{"number": 12, "title": "Card payment", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:2"}}],
         "url": "https://gh/issues/12", "comments": []}},
       {{"number": 13, "title": "Payment provider", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:2"}}],
@@ -884,6 +928,9 @@ DATA = {{
 if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in " ".join(args):
     sys.stderr.write("boom\\n")
     sys.exit(1)
+if args[:2] == ["api", "user"]:
+    print(json.dumps({{"login": "me-login"}}))
+    sys.exit(0)
 if repo not in DATA:
     sys.stderr.write("GraphQL: Could not resolve to a Repository with the name '" + repo + "'. (repository)\\n")
     sys.exit(1)
@@ -931,9 +978,11 @@ if args[0] != "api" or os.environ.get("GITLAB_HOST") != "gitlab.example.test":
     sys.stderr.write("401 Unauthorized (GITLAB_HOST=%s)\\n" % os.environ.get("GITLAB_HOST"))
     sys.exit(1)
 path = args[1]
-def note(body, created, system=False, id=1):
-    return {{"id": id, "body": body, "created_at": created, "system": system}}
-if path == "graphql":
+def note(body, created, system=False, id=1, author="me"):
+    return {{"id": id, "body": body, "created_at": created, "system": system, "author": {{"username": author}}}}
+if path == "user":
+    print(json.dumps({{"username": "me"}}))
+elif path == "graphql":
     print(json.dumps({{"data": {{"project": {{"mergeRequests": {{"nodes": [
         {{"iid": "3", "headPipeline": {{"status": "FAILED"}}}}, {{"iid": "4", "headPipeline": None}}]}}}}}}}}))
 elif path.startswith("projects/acme%2Fgl/merge_requests?"):
@@ -982,7 +1031,9 @@ elif path.startswith("projects/acme%2Fglo/"):
         print(json.dumps([glo_issue(n) for n in (4, 3, 2)]))
     elif rest.startswith("issues/1/notes?"):
         print(json.dumps([note("Evidence for outcome ship: passed\\n- Issue/PR: #1 / MR #5\\n- Evidence: https://gl/glo/1#note_9\\n"
-                               "- Observed: the shipping notice names the carrier", "2026-11-09T09:00:00.000Z", id=9)]))
+                               "- Observed: the shipping notice names the carrier", "2026-11-09T09:00:00.000Z", id=9),
+                      note("Evidence for outcome ship: failed\\n- Blocker: none\\n- Next action: none", "2026-11-09T10:00:00.000Z",
+                           id=10, author="stranger")]))
     elif rest.startswith("issues/2/notes?"):
         print(json.dumps([note("Blocked: spec is wrong", "2026-11-09T09:00:00.000Z")]))
     elif rest == "issues/9":
@@ -1402,6 +1453,26 @@ class EndToEndTest(unittest.TestCase):
                          [("question", "https://gh/issues/10"), ("rule", ""), ("unassigned", "https://gh/issues/30"), ("chain_ended", "https://gh/issues/13")])
         self.assertEqual(doc["needs_you"][3]["text"], "nothing in progress, but next is #13 Payment provider (checkout, implement)")
 
+    def test_a_foreign_comment_in_the_evidence_format_does_not_override_the_own_record(self):
+        project = self.outcome_project()  # #11: its own `passed`, then a newer `failed` from a stranger
+        done = next(i for i in project["outcomes"]["outcomes"][0]["issues"] if i["number"] == 11)
+        self.assertEqual((done["evidence"]["effective"], done["evidence"]["observed"]), ("passed", "the cart shows Total 12.50"))
+        self.assertEqual(project["outcomes"]["outcomes"][0]["status"], "partially evidenced")  # not `failed`
+        self.assertIn("api user", self.calls())
+
+    def test_the_project_file_can_add_accounts_whose_evidence_counts(self):
+        briefs = self.base / "config" / "briefs"
+        (briefs / "shop.env").write_text((briefs / "shop.env").read_text() + "OUTCOME_EVIDENCE_AUTHORS=Stranger\n")
+        checkout = self.outcome_project()["outcomes"]["outcomes"][0]
+        self.assertEqual(checkout["status"], "failed")  # the newest record of #11 is the stranger's, now one of ours
+        self.assertEqual(next(i for i in checkout["issues"] if i["number"] == 11)["evidence"]["status"], "failed")
+
+    def test_an_unknown_login_is_an_error_line_and_leaves_only_the_outcome_view_out(self):
+        project = self.outcome_project(env={**self.env, "FAKE_FAIL": "api user"})
+        self.assertEqual(project["errors"], ["outcome evidence authors: gh: boom"])
+        self.assertIsNone(project["outcomes"])
+        self.assertEqual((len(project["issues"]), project["prs_ok"]), (7, True))
+
     def test_the_calls_per_outcome_project_are_one_list_per_label_one_lookup_per_unlisted_number_and_the_open_issues(self):
         self.outcome_project()
         calls = self.calls()
@@ -1481,7 +1552,7 @@ class EndToEndTest(unittest.TestCase):
         items = {i["number"]: i for i in ship["issues"]}
         self.assertEqual(list(items), [2, 3, 1])
         self.assertEqual((items[2]["skip"], items[3]["mode"], items[3]["skip"]), ("blocked: spec is wrong", "reconcile", None))
-        self.assertEqual((items[1]["state"], items[1]["evidence"]["effective"], items[1]["evidence"]["issue_pr"]), ("closed", "passed", "#1 / MR #5"))
+        self.assertEqual((items[1]["state"], items[1]["evidence"]["effective"], items[1]["evidence"]["issue_pr"]), ("closed", "passed", "#1 / MR #5"))  # a stranger's newer `failed` note is no evidence
         self.assertEqual((view["next"]["number"], view["next"]["mode"]), (3, "reconcile"))
         self.assertEqual([(e["number"], e["reason"]) for e in view["skipped"]], [(2, "blocked: spec is wrong")])
         self.assertEqual([(i["number"], i["reason"]) for i in view["unassigned"]], [(4, "no outcome label")])

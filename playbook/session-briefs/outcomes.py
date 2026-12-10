@@ -41,10 +41,11 @@ Evidence is a comment on the issue that opens with
 `Evidence for outcome <id>: passed | failed | partially evidenced | blocked` and lists the fields
 Issue/PR, Candidate SHA, Evidence, Observed, Blocker and Next action as `- Field: value` lines
 (`none`, `-`, `n/a` and an empty value mean nothing, whatever punctuation follows them). The newest
-record per outcome id wins (`parse_evidence`). A `passed` record counts as `partially evidenced`
-unless it has an Observed value and its Evidence holds at least one URL that is not a CI run (a URL
-containing `/actions/runs/`, `/runs/`, `/checks`, `/-/pipelines/` or `/-/jobs/`): a green build is no
-user check, and words without a link prove nothing.
+record per outcome id wins (`parse_evidence`), among the comments of the project's own accounts: a comment
+in this format by anybody else is ignored, so that a stranger on a public tracker cannot set a verdict.
+A `passed` record counts as `partially evidenced` unless it has an Observed value and its Evidence
+holds at least one URL that is not a CI run (a URL containing `/actions/runs/`, `/runs/`, `/checks`,
+`/-/pipelines/` or `/-/jobs/`): a green build is no user check, and words without a link prove nothing.
 
 An issue that the host reports as closed as not planned (GitHub: stateReason NOT_PLANNED; GitLab has no
 close reason) is dropped: it never counts as merged. It does not satisfy a `requires` (the section
@@ -398,14 +399,20 @@ def _evidence_record(lines, status_text: str, url: str) -> dict:
     return record
 
 
-def parse_evidence(comments, outcome_id):
-    """The newest evidence record for `outcome_id` among `comments` (oldest first; each a dict with "body"
-    and "url", or a plain string), or None. The record holds `status` (as written), `effective` (a `passed`
-    record without an Observed value, without an Evidence link or with a CI run as its only link counts as
-    `partially evidenced`; so does an unknown status), `note` (why it was downgraded, else ""), the fields
-    `issue_pr`, `sha`, `evidence`, `observed`, `blocker`, `next_action` ("" for none) and the comment's `url`."""
+def parse_evidence(comments, outcome_id, authors=None):
+    """The newest evidence record for `outcome_id` among `comments` (oldest first; each a dict with "body",
+    "url" and "author", or a plain string), or None. With `authors` (logins, compared without regard to case)
+    only a comment by one of them counts; a comment without an author never does, and an empty set accepts
+    nothing. Without `authors` (None) every comment counts. The record holds `status` (as written),
+    `effective` (a `passed` record without an Observed value, without an Evidence link or with a CI run as its
+    only link counts as `partially evidenced`; so does an unknown status), `note` (why it was downgraded, else
+    ""), the fields `issue_pr`, `sha`, `evidence`, `observed`, `blocker`, `next_action` ("" for none) and the
+    comment's `url`."""
     wanted = (outcome_id or "").lower()
+    own = None if authors is None else {str(name).casefold() for name in authors}
     for comment in reversed(list(comments or [])):
+        if own is not None and (isinstance(comment, str) or str(comment.get("author") or "").casefold() not in own):
+            continue
         lines = _comment_body(comment).splitlines()
         head = _evidence_head(lines)
         if head and head[0] == wanted:
@@ -431,6 +438,7 @@ class _World:
     member_of: dict = field(default_factory=dict)  # issue -> id of the outcome whose label it carries
     order: dict = field(default_factory=dict)  # outcome id -> its member issues in work order
     skips: dict = field(default_factory=dict)  # open member -> (kind, reason): why it cannot be worked now
+    authors: set | None = None  # logins whose evidence comments count; None: every comment counts
 
     def state(self, number) -> str:
         """open, closed, dropped (closed as not planned: never merged), or unknown (not in `issues`, or missing on the host)."""
@@ -597,7 +605,7 @@ def _issue_view(world, outcome, number) -> dict:
         "requires": list(world.queue.requires.get(number, [])),
         "hold": world.queue.holds.get(number),
         "tier": _tier_label(issue.get("labels"), world.tiers),
-        "evidence": parse_evidence(issue.get("comments"), outcome.id),
+        "evidence": parse_evidence(issue.get("comments"), outcome.id, world.authors),
         "skip": skip[1] if skip else None,
     }
 
@@ -864,8 +872,11 @@ def _order_violations(world) -> list:
 
 
 def evaluate(queue, issues, open_issues, *, label_prefix=DEFAULT_LABEL_PREFIX, tier_labels=DEFAULT_TIER_LABELS,
-             inbox_label="inbox", pr_abbr="PR", source="") -> dict:
+             inbox_label="inbox", pr_abbr="PR", source="", evidence_authors=None) -> dict:
     """The outcome view and the pick of the next issue, as plain dicts and lists.
+
+    `evidence_authors`: the logins whose evidence comments count (`parse_evidence`); None counts every comment,
+    so a caller that reads a public tracker always passes it.
 
     `issues`: number -> {"number", "title", "url", "state": "open"|"closed", "labels", "comments" (oldest first,
     or None), "flags" (kit-status issue_flags() plus "pr_numbers"; None when the comments could not be read),
@@ -880,7 +891,7 @@ def evaluate(queue, issues, open_issues, *, label_prefix=DEFAULT_LABEL_PREFIX, t
     - next: {number, title, url, outcome, mode, children, reason} or None; skipped: the candidates passed over
       before it, {outcome, number (None for a whole outcome), title, reason}, in walk order.
     - unassigned: open issues that belong to no outcome and are never picked; violations: {kind, text}."""
-    world = _World(queue, issues, label_prefix, tuple(tier_labels), pr_abbr)
+    world = _World(queue, issues, label_prefix, tuple(tier_labels), pr_abbr, authors=evidence_authors)
     world.member_of = _membership(world)
     world.order = {outcome.id: _ordered_members(world, outcome) for outcome in queue.outcomes}
     for number in world.member_of:

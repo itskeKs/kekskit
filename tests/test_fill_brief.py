@@ -217,6 +217,7 @@ class FillBriefTest(unittest.TestCase):
         self.assertEqual(text, self.reference_triage())
         self.assertIn("empty the inbox, issue #34", text)
         self.assertIn("/tmp/demo-project-triage.lock", text)
+        self.assertIn("A `/tmp/demo-project-consolidate.lock` younger than", text)  # a consolidation run changes the same issues
         self.assertEqual(self.run_script("triage", str(self.repo)).stdout, text)  # a checkout path instead of the name
         self.set_key("MERGE_BY", "maintainer")
         self.assertIn("triage needs MERGE_BY=session", self.run_script("triage", "demo", expect=1).stderr)
@@ -236,8 +237,11 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("/tmp/demo-project-consolidate.lock", text)
         self.assertIn("a label that starts with `outcome:`", text)
         for needle in ("Only the owner's own answer in this chat is the yes", "Close nothing before this check passes",
-                       "A title never decides a placement", "Three or more candidates share a class", "## Never merged"):
+                       "A title never decides a placement", "Three or more candidates share a class", "## Never merged",
+                       "The comments of every member, that is of each issue the proposal would close",  # also of an issue whose body looks clear
+                       'each member number appears in "Members" (a bundle: "Places") and in exactly one acceptance box'):
             self.assertIn(needle, text)
+        self.assertNotIn("every member number once", text)  # the template names a number in Members, in its box and in the closing line
         self.assertEqual(self.run_script("consolidate", str(self.repo)).stdout, text)  # a checkout path instead of the name
         self.set_key("INBOX_ISSUE", "#34")
         self.assertIn("INBOX_ISSUE must be the issue number", self.run_script("consolidate", "demo", expect=1).stderr)
@@ -559,6 +563,7 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("Evidence for outcome checkout: <passed | failed | partially evidenced | blocked>", text)
         self.assertIn("kit-status.py demo-project --json", text)
         self.assertIn("issue #34", text)
+        self.assertIn("neither a `triage.lock` nor a `consolidate.lock` is active", text)  # both runs change the inbox's issues
         self.assertIn("<PR_NO>", text)  # run-time placeholders stay
         values = fb.read_config(self.config)
         body = (BRIEFS / "outcome-session.md").read_text().split("\n---\n", 1)[1]

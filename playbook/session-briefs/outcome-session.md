@@ -76,7 +76,7 @@ Fixed in passing or recorded as the section "Findings" of the issue brief says (
 
 ## 8. Triage
 
-After each merge, if the inbox (`projects[0].intake.inbox.open_lines` of the view, issue #{{INBOX_ISSUE}}) holds 15 or more open lines, or five {{HOST_PR_ABBR}}s were merged since the last "Triage run" comment on it, and no `triage.lock` is active, run the triage as one fresh subagent on a cheap model whose prompt is the filled triage brief (`python3 <KIT_PATH>/playbook/session-briefs/fill-brief.py triage <PROJECT_FILE> --out <scratch file>`); wait for its report before the next issue. The issues it files carry no outcome label: list them in your report for the owner (`/kit queue`), never label them yourself.
+After each merge, if the inbox (`projects[0].intake.inbox.open_lines` of the view, issue #{{INBOX_ISSUE}}) holds 15 or more open lines, or five {{HOST_PR_ABBR}}s were merged since the last "Triage run" comment on it, and neither a `triage.lock` nor a `consolidate.lock` is active (both runs change the inbox's issues), run the triage as one fresh subagent on a cheap model whose prompt is the filled triage brief (`python3 <KIT_PATH>/playbook/session-briefs/fill-brief.py triage <PROJECT_FILE> --out <scratch file>`); wait for its report before the next issue. The issues it files carry no outcome label: list them in your report for the owner (`/kit queue`), never label them yourself.
 
 ## 9. Context
 

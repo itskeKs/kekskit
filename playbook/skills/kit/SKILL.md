@@ -131,8 +131,8 @@ for tier 1 and tier 2 lines), bundles and dispositions. It changes no code. Star
 shows 15 or more open inbox lines, or when five PRs were merged since the last "Triage run" comment
 on the inbox issue.
 
-1. If `kit-status.py` (as in `/kit status`) shows a lock `triage.lock` for the project that is not
-   stale, a triage run is active: say so and stop.
+1. If `kit-status.py` (as in `/kit status`) shows a lock `triage.lock` or `consolidate.lock` for the
+   project that is not stale, a run is active: say so and stop.
 2. Run `python3 KIT/playbook/session-briefs/fill-brief.py triage --out <scratchpad>/kit-brief.md`
    (outside a checkout: `triage <project>`). If it exits non-zero, show its one-line reason (no
    `INBOX_ISSUE` in the project file, `MERGE_BY=maintainer`, TODO values) and stop.

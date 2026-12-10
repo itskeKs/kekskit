@@ -29,6 +29,9 @@ on and why earlier ones were skipped, the open issues that belong to no outcome,
 it needs one issue list per outcome label, a lookup of each issue the section names that no list holds, and
 the open issues. When a call fails, `outcomes` is null and an error line says why; such a project gets no
 pick by tier instead. Without a section nothing changes: no further call, the same text and JSON as before.
+Only evidence comments by the project's own accounts count: the login `gh` / `glab` is authenticated as, plus
+the logins of OUTCOME_EVIDENCE_AUTHORS (optional, separated by commas or spaces); a comment in the evidence
+format by anybody else is ignored. When the login cannot be read, `outcomes` is null and an error line says why.
 $PROJECT_KIT_LOCK_DIR replaces /tmp as the place of the lock directories.
 
 Nothing here writes to a host, a repository or a lock.
@@ -120,6 +123,7 @@ class Project(NamedTuple):
     bundle_label: str = "bundle"
     tier_labels: tuple = DEFAULT_TIERS
     outcome_label_prefix: str = outcomes.DEFAULT_LABEL_PREFIX
+    evidence_authors: tuple = ()  # logins besides the authenticated one whose evidence comments count
 
 
 def project_from_env(env: dict, stem: str) -> Project:
@@ -146,6 +150,7 @@ def project_from_env(env: dict, stem: str) -> Project:
         bundle_label=value("BUNDLE_LABEL") or "bundle",
         tier_labels=tuple(value(f"TIER_{n}_LABEL") or DEFAULT_TIERS[n - 1] for n in (1, 2, 3)),
         outcome_label_prefix=value("OUTCOME_LABEL_PREFIX") or outcomes.DEFAULT_LABEL_PREFIX,
+        evidence_authors=tuple(value("OUTCOME_EVIDENCE_AUTHORS").replace(",", " ").split()),
     )
 
 
@@ -595,8 +600,16 @@ def run_json(cmd, env_extra=None):
         raise ToolError(f"{cmd[0]}: unexpected output ({' '.join(out.split())[:80] or 'empty'})")
 
 
-def _comment(body, created, url):
-    return {"body": body or "", "created": created or "", "url": url or ""}
+def _comment(body, created, url, author=""):
+    return {"body": body or "", "created": created or "", "url": url or "", "author": author or ""}
+
+
+def _login(data, key, cli):
+    """The login in the answer of the host's "who am I" call, else a ToolError."""
+    login = str((data or {}).get(key) or "").strip()
+    if not login:
+        raise ToolError(f"{cli}: no login in the answer for the authenticated user")
+    return login
 
 
 def _chronological(comments):
@@ -611,7 +624,12 @@ class GitHub:
 
     @staticmethod
     def _comments(raw):
-        return _chronological([_comment(c.get("body"), c.get("createdAt"), c.get("url")) for c in raw or []])
+        return _chronological([_comment(c.get("body"), c.get("createdAt"), c.get("url"), (c.get("author") or {}).get("login"))
+                               for c in raw or []])
+
+    def login(self):
+        """The login that `gh` is authenticated as."""
+        return _login(run_json(["gh", "api", "user"]), "login", "gh")
 
     def prs(self):
         if self.p.merge_by == "maintainer":
@@ -715,11 +733,18 @@ class GitLab:
     def api(self, path):
         return run_json(["glab", "api", f"{self.base}/{path}"], self.env)
 
+    @staticmethod
+    def _note(n):
+        return _comment(n.get("body"), n.get("created_at"), f"#note_{n.get('id')}", (n.get("author") or {}).get("username"))
+
+    def login(self):
+        """The username that `glab` is authenticated as."""
+        return _login(run_json(["glab", "api", "user"], self.env), "username", "glab")
+
     def notes(self, path):
         """User notes of an MR or issue, oldest first; the newest 100 so that long threads keep their end."""
         raw = self.api(f"{path}/notes?sort=desc&order_by=created_at&per_page=100")
-        return _chronological([_comment(n.get("body"), n.get("created_at"), f"#note_{n.get('id')}")
-                               for n in raw if not n.get("system")])
+        return _chronological([self._note(n) for n in raw if not n.get("system")])
 
     def ci_map(self):
         data = run_json(["glab", "api", "graphql", "-f", f"query={CI_QUERY}", "-f", f"path={self.p.repo}"], self.env)
@@ -785,7 +810,7 @@ class GitLab:
 
     def inbox_comments(self, number):
         raw = self.paged(f"issues/{number}/notes?sort=asc&order_by=created_at")
-        return _chronological([_comment(n.get("body"), n.get("created_at"), f"#note_{n.get('id')}") for n in raw if not n.get("system")])
+        return _chronological([self._note(n) for n in raw if not n.get("system")])
 
     # Outcomes: issues of any state; notes are fetched afterwards for those that have user notes (comments None).
     @staticmethod
@@ -1010,6 +1035,17 @@ def finish_outcome_fetch(pool, host, queue, started, errors, notes):
     return issues, listed["open"]
 
 
+def evidence_authors(host, project, errors):
+    """The logins whose evidence comments count: the one the CLI is authenticated as plus OUTCOME_EVIDENCE_AUTHORS.
+    None after an error line when the login cannot be read: nothing is then taken for evidence."""
+    try:
+        login = host.login()
+    except ToolError as exc:
+        errors.append(f"outcome evidence authors: {exc}")
+        return None
+    return {login, *project.evidence_authors}
+
+
 def outcome_flags(issues, prs, worktrees) -> None:
     """The flags of every open issue of the outcome view, as for the milestone issues: PR links from the open PRs'
     refs and the issue worktrees. None where the comments are not known; closed issues have none."""
@@ -1164,11 +1200,12 @@ def _collect(project, now, include_issues, lock_dir, res):
     res["outcomes"] = None  # the project works by outcomes; None until the view is computed (never a tier pick instead)
     if fetched is not None and not res["prs_ok"]:
         res["notes"].append("outcomes not evaluated: the PR list is unknown")
-    elif fetched is not None:
+    elif fetched is not None and (authors := evidence_authors(host, project, errors)) is not None:
         outcome_issues, open_issues = fetched
         outcome_flags(outcome_issues, res["prs"], worktrees)
         res["outcomes"] = outcomes.evaluate(queue, outcome_issues, open_issues, label_prefix=project.outcome_label_prefix,
-                                            tier_labels=project.tier_labels, inbox_label=project.inbox_label, pr_abbr=abbr, source=source)
+                                            tier_labels=project.tier_labels, inbox_label=project.inbox_label, pr_abbr=abbr, source=source,
+                                            evidence_authors=authors)
 
 
 # ---------------------------------------------------------------------------------------------

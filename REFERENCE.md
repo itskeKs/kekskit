@@ -227,6 +227,7 @@ the defaults, and a project file that does not name a key with a default gets th
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |
 | `TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL` | `tier:1`, `tier:2`, `tier:3` | The work order: launch blocker, before launch, after launch. The next issue is picked by tier; an issue without one of these labels, and the inbox, are never picked |
 | `OUTCOME_LABEL_PREFIX` | `outcome:` | Prefix of the outcome labels: an issue belongs to the outcome `<id>` by the label `<prefix><id>`. Read only in a project whose `docs/roadmap.md` has an `## Outcomes` section ([Outcomes](#outcomes)) |
+| `OUTCOME_EVIDENCE_AUTHORS` | none: the authenticated login only | Further logins, separated by commas or spaces, whose evidence comments count besides the login `gh` or `glab` is authenticated as, e.g. a second maintainer's. Read only by `kit-status.py`, only in a project with an `## Outcomes` section ([Evidence](#evidence)); `fill-brief.py init` does not write it |
 
 The one-time setup (create the labels and the inbox issue, set `INBOX_ISSUE`) is step 8 of
 [onboarding.md](onboarding.md). `kit-status.py` shows `not set up` where the inbox or the labels
@@ -325,7 +326,11 @@ Evidence that holds only CI runs: a green build is no user check. A CI run is a 
 `/actions/runs/`, `/runs/` (GitHub check runs), `/checks`, `/-/pipelines/` or `/-/jobs/`; the code
 knows no other CI system, whose build URL counts as a link. An issue without a user check still gets
 a record, with Observed "no user-visible change" and the merged PR as Evidence. Only comments on the
-issue itself are read, not those of its PR.
+issue itself are read, not those of its PR, and only those by the project's own accounts: the login `gh`
+or `glab` is authenticated as, plus the logins in `OUTCOME_EVIDENCE_AUTHORS` ([keys](#keys-for-the-findings-intake)).
+A comment in this format by anybody else is ignored, so that a stranger on a public tracker cannot set a
+verdict. When `kit-status.py` cannot read its own login, the outcome view is left out with an error line
+instead of counting every comment.
 
 The status of an outcome is computed, first match wins: `failed` when the latest record of a member
 issue is failed; `blocked` when a member's latest record is blocked, the outcome is held, or it has

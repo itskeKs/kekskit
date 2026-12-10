@@ -1149,6 +1149,46 @@ class PickTest(unittest.TestCase):
         self.assertEqual((result["outcomes"], result["next"], result["skipped"], result["violations"]), ([], None, [], []))
 
 
+class EvidenceAuthorTest(unittest.TestCase):
+    """Only a comment by one of the project's own accounts is evidence; the rest of the thread is noise."""
+
+    def by(self, author, **fields):
+        return {"body": evidence(**fields), "url": "", "author": author}
+
+    def test_a_foreign_comment_in_the_format_is_ignored_even_when_it_is_the_newest(self):
+        comments = [self.by("owner", status="failed", next_action="fix the total"), self.by("stranger", status="passed")]
+        self.assertEqual(oc.parse_evidence(comments, "checkout", {"owner"})["status"], "failed")
+        self.assertIsNone(oc.parse_evidence([self.by("stranger")], "checkout", {"owner"}))
+
+    def test_the_own_account_is_accepted_and_the_login_is_compared_without_regard_to_case(self):
+        self.assertEqual(oc.parse_evidence([self.by("Owner")], "checkout", {"owner"})["status"], "passed")
+        self.assertEqual(oc.parse_evidence([self.by("owner")], "checkout", {"Owner", "other"})["status"], "passed")
+        self.assertEqual(oc.parse_evidence([self.by("other", status="blocked")], "checkout", {"owner", "other"})["status"], "blocked")
+
+    def test_a_comment_without_an_author_is_not_evidence_once_authors_are_named(self):
+        self.assertIsNone(oc.parse_evidence([c(evidence())], "checkout", {"owner"}))
+        self.assertIsNone(oc.parse_evidence([evidence()], "checkout", {"owner"}))
+        self.assertIsNone(oc.parse_evidence([self.by(None), self.by("")], "checkout", {"owner"}))
+
+    def test_no_account_at_all_means_no_evidence(self):
+        self.assertIsNone(oc.parse_evidence([self.by("owner")], "checkout", set()))
+
+    def test_without_authors_nothing_is_filtered(self):
+        self.assertEqual(oc.parse_evidence([self.by("stranger")], "checkout")["status"], "passed")
+
+    def test_evaluate_counts_only_evidence_of_the_named_accounts(self):
+        foreign = make(11, state="closed", comments=[self.by("stranger")])
+        own = make(12, state="closed", comments=[self.by("owner")])
+        result = run(ONE, foreign, own, evidence_authors={"owner"})
+        self.assertIsNone(item_of(result, 11)["evidence"])
+        self.assertEqual(item_of(result, 12)["evidence"]["effective"], "passed")
+        self.assertEqual(outcome_of(result, "checkout")["status"], "partially evidenced")
+        self.assertEqual(outcome_of(run(ONE, make(11, state="closed", comments=[self.by("stranger")]), evidence_authors={"owner"}),
+                                    "checkout")["status"], "not started")
+        self.assertEqual(outcome_of(run(ONE, make(12, state="closed", comments=[self.by("owner")]), evidence_authors={"owner"}),
+                                    "checkout")["status"], "passed")
+
+
 class StatusTest(unittest.TestCase):
     def status(self, *issues, body=ONE):
         view = outcome_of(run(body, *issues), "checkout")
