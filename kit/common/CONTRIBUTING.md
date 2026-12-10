@@ -94,8 +94,9 @@ with the area as scope. The body says cause → change → tests and ends with `
 
 The {{HOST_PR_ABBR}} description states what the change is for, which scenarios and tests
 were added (and that they were red first), how `make test` and `make lint` went, and carries
-the UI evidence ({{UI_EVIDENCE}}) when anything a user sees changed. CI (`{{HOST_CI_FILE}}`)
-must be green.
+the UI evidence ({{UI_EVIDENCE}}) when anything a user sees changed. A small finding outside
+the issue's scope that the {{HOST_PR_ABBR}} fixes too ([AGENTS.md](AGENTS.md), "Work comes from issues")
+is listed under "Fixed in passing". CI (`{{HOST_CI_FILE}}`) must be green.
 
 ## Where things live
 

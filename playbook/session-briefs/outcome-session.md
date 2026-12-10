@@ -72,7 +72,7 @@ Before asking, read the recorded ones: comments headed "Owner decision" on the i
 
 ## 7. Findings
 
-Recorded as the section "Findings" of the issue brief says (bundle, open issue, inbox; line format). A finding outside the scope is never code.
+Fixed in passing or recorded as the section "Findings" of the issue brief says (bundle, open issue, inbox; line format). A finding outside the scope is code only as that section lets you fix it in passing.
 
 ## 8. Triage
 

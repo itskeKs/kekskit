@@ -26,6 +26,7 @@ that support it when the current checkout is not the target repository.
 | `gh pr merge N --merge --delete-branch` after checks pass | `glab mr merge N --remove-source-branch --auto-merge=false` | Only the session that owns the MR, under the merge lock. Plain immediate merge; `glab mr merge N` defaults to auto-merge when a pipeline is running. Pin the reviewed head with `--sha SHA` (gh: `--match-head-commit SHA`). |
 | `gh pr comment N --body-file note.md` | `glab mr note create N --message "$(cat note.md)"` | `glab mr note N --message ...` is a deprecated compatibility form; current help uses the `create` subcommand. |
 | `gh pr edit N --base main` | `glab mr update N --target-branch main` | Retarget a stacked PR/MR after its parent lands; review its diff and pipeline again. |
+| `gh pr edit N --body-file mr.md` | `glab mr update N --description-file mr.md` | Rewrites the PR/MR description (a session adds its "Fixed in passing" entries). |
 | `gh pr close N` | `glab mr close N` | Closes without merging. |
 | `gh run watch RUN_ID` | `glab ci status --branch BRANCH --live` (or `--wait`); `glab ci view --pipelineid PIPELINE_ID` | `ci status` selects by branch; `ci view` can select a pipeline ID. IDs are not interchangeable. |
 | `gh run view RUN_ID --log-failed` | `glab ci trace JOB_ID --pipeline-id PIPELINE_ID` | Select the failed job first; `ci trace` streams that job's log, without a failed-steps-only filter. |

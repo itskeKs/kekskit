@@ -47,20 +47,33 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
   There is no task list file. <!-- proven -->
 - Scope is the issue's acceptance list: nothing less, nothing unasked. Do not add request or
   response fields, parameters, configuration keys, endpoints or options the issue does not name,
-  and do not refactor neighbours in passing. One issue, one branch, one {{HOST_PR_ABBR}}.
+  and do not refactor neighbours in passing, except for the small finding below. One issue, one
+  branch, one {{HOST_PR_ABBR}}.
   `Closes #N` only when every acceptance box is done; otherwise `Refs #N` plus what remains. <!-- proven -->
 - Red first: the scenario and the unit tests fail without the change, then the smallest change
   turns them green, then refactor with the tests still green. <!-- proven -->
-- A finding outside the scope is recorded, never extra code and not an issue per finding: after
-  searching the open issues, one comment line `- [ ] <class or ?> | <screen or file:line> | <what was seen> | <SHA> | {{HOST_PR_ABBR}} #M`
+- A small finding outside the scope is fixed in the same {{HOST_PR_ABBR}} only when all hold: it is a
+  defect you confirmed against code or logs, not a feature, field or refactoring; it lies in a file
+  the {{HOST_PR_ABBR}} changes for its own issue, not one touched only to qualify; all such fixes of the
+  {{HOST_PR_ABBR}} together stay at about 20 changed lines, tests included; it needs no migration, route,
+  field, parameter or configuration key and changes no behaviour of an existing route or API
+  contract; it falls in no blocker category and touches no risky area (migrations, permissions,
+  data isolation, money, immutability or audit rules, personal data, authentication, backup and
+  restore, security, calls to an external service that cost money). When in doubt, record it. The
+  {{HOST_PR_ABBR}} body lists it under "Fixed in passing". Not after the scope is frozen (below).
+- Every other finding outside the scope is recorded, never extra code and not an issue per finding:
+  after searching the open issues, one comment line `- [ ] <class or ?> | <screen or file:line> | <what was seen> | <SHA> | {{HOST_PR_ABBR}} #M`
   goes on the open bundle of its class (label `bundle`: one open issue per class of defect), on the
-  open issue that already covers it, or on the inbox issue (label `inbox`: one standing issue); a
-  triage run later turns the lines into issues. Only a finding in a blocker category (below, plus
-  security and data loss) or a step of a core journey that a user cannot finish becomes a new issue
-  at once, from `{{HOST_ISSUE_TEMPLATE}}`; outside that a session files at most one new issue per
-  {{HOST_PR_ABBR}}, for a self-contained defect on the {{HOST_PR_ABBR}}'s own journey that has no class.
-  A sentence in the {{HOST_PR_ABBR}} description is not a record. Before asking the owner a question,
-  check the decisions already recorded (comments headed "Owner decision"). <!-- proven -->
+  open issue that already covers it, or on the inbox issue (label `inbox`: one standing issue). A
+  triage run later sorts the lines: an issue of its own only for a tier 1 or tier 2 line; a tier 3
+  line goes to the open bundle of its class (a new bundle when three or more lines share a class),
+  to the issue that covers it, or is dismissed with a reason, and never becomes an issue of its own.
+  Only a finding in a blocker category (below, plus security and data loss) or a step of a core
+  journey that a user cannot finish becomes a new issue at once, from `{{HOST_ISSUE_TEMPLATE}}`;
+  outside that a session files at most one new issue per {{HOST_PR_ABBR}}, for a self-contained defect
+  on the {{HOST_PR_ABBR}}'s own journey that has no class. A sentence in the {{HOST_PR_ABBR}} description is
+  not a record. Before asking the owner a question, check the decisions already recorded (comments
+  headed "Owner decision"). <!-- proven -->
 - What repeats becomes a script. Before a procedure of several commands, look in `make help` and
   `scripts/`. A procedure of three or more commands that you run by hand and that an earlier
   session ran too (it is in an earlier {{HOST_PR_ABBR}} or merge comment, or you needed it twice)
@@ -75,6 +88,9 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
 - Cut before coding: an issue that touches more than one domain mechanism (for example a
   data model plus its validation rules plus an import) is split into issues of one mechanism each,
   one {{HOST_PR_ABBR}} per issue, before the first branch exists. <!-- proven -->
+- A fresh review covers the {{HOST_PR_ABBR}}'s diff and the code the diff calls or whose behaviour it
+  changes. A finding outside that is reported only when it falls in a blocker category, is a
+  security or data-loss defect, or is a step of a core journey that a user cannot finish.
 - Three rounds, then freeze: a round is a fresh review of the open {{HOST_PR_ABBR}} plus the push that
   fixes its findings; the implementer's own verifier pass before the {{HOST_PR_ABBR}} does not count.
   After the third review the scope is frozen: only findings in the blocker categories ({{BLOCKER_CATEGORIES}}), red CI, a failed

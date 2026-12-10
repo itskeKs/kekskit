@@ -13,6 +13,10 @@ Refs #
 <!-- Which scenario in features/ and which unit tests were added or changed, and that they were
 red before the change. Use unit tests only when the project has no Gherkin. "None" needs a reason. -->
 
+## Fixed in passing
+
+<!-- Findings outside the issue's scope that this MR fixes too (AGENTS.md, "Work comes from issues"): one line each, with file, what was wrong and the test that proves it. Delete when empty. -->
+
 ## User check
 
 <!-- Copy the issue's user check. The acceptance run on this state reports here as a comment

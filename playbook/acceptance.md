@@ -88,18 +88,19 @@ severity (**blocking**, **wrong**, **tedious**, **cosmetic**) and a class guess 
 that one mechanism fixes at many places, such as a wrong spelling or a table cut off on a phone, or
 `?`), and what it could not check. The agent keeps reporting everything it sees; it files nothing
 and does not decide where a finding goes. The session that started it reconciles the findings with
-code and logs, confirms them and records each confirmed one once (see "Recording the findings").
+code and logs, confirms them and fixes or records each confirmed one once (see "Recording the findings").
 At most two runs per PR; a repeat run checks only the changed steps.
 
 ### Recording the findings
 
-A confirmed finding is recorded, not filed: one comment line on the open bundle of its class, on
-the open issue that already covers it, or on the project's inbox issue; a new issue at once only
-for a blocker category, security, data loss or a core-journey step a user cannot finish, and at
-most one other new issue per PR. The line format, the search before it and the cap are the section
+A confirmed finding is a small fix in the PR when the small-finding rule allows it, else recorded,
+not filed: one comment line on the open bundle of its class, on the open issue that already
+covers it, or on the project's inbox issue; a new issue at once only for a blocker category,
+security, data loss or a core-journey step a user cannot finish, and at most one other new issue
+per PR. The line format, the search before it and the cap are the section
 "Findings" of the [issue session](session-briefs/issue-session.md); the
-[triage session](session-briefs/triage-session.md) later turns the recorded lines into issues and
-bundles. A finding the session cannot confirm is refuted with the reason in the PR comment only.
+[triage session](session-briefs/triage-session.md) later turns the recorded lines into issues (tier 1 and
+tier 2 only), bundles and dispositions. A finding the session cannot confirm is refuted with the reason in the PR comment only.
 
 In a project that works by outcomes ([workflow.md](workflow.md), "Working by outcomes"), the result of
 the user check also goes into the issue's evidence record: the observed value, the candidate SHA and

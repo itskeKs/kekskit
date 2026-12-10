@@ -222,6 +222,31 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("triage needs MERGE_BY=session", self.run_script("triage", "demo", expect=1).stderr)
         self.assertIn("complete", self.run_script("check", "demo").stdout)  # check leaves the unusable brief out
 
+    def test_the_rules_of_the_findings_intake_are_in_every_brief_that_states_them(self):
+        """Small finding in the same PR, the tier threshold of the triage run and the review scope."""
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        issue, maintainer, triage = self.render("issue", "7"), self.render("maintainer", "42"), self.run_script("triage", "demo").stdout
+        for text in (issue, maintainer):
+            self.assertIn("Fixed in passing", text)
+        for needle in ("**Small finding, same PR.**", "all fixes in passing of the PR together stay at about 20 changed lines",
+                       "not one touched only to qualify", "not a feature, field or refactoring", "When in doubt, record it",
+                       "changes no behaviour of an existing route or API contract", "calls to an external service that cost money",
+                       "except for the small finding that the section \"Findings\" lets you fix in passing",
+                       "Scope: the diff of the PR and the code the diff calls or whose behaviour it changes",
+                       "an issue of its own only for a tier 1 or tier 2 line"):
+            self.assertIn(needle, issue)
+        self.assertNotIn("is never code", issue)
+        for needle in ("An issue of its own is opened only for a tier 1 or tier 2 line", "A tier 3 line never becomes an issue of its own",
+                       "`dismissed: tier 3, no bundle for <class>`", "`dismissed: tier 3, left for /kit scripts`"):
+            self.assertIn(needle, triage)
+        self.set_key("MERGE_BY", "maintainer")
+        self.set_key("INBOX_ISSUE", "TODO")
+        issue, maintainer = self.render("issue", "7"), self.render("maintainer", "42")  # both merge modes carry the exception
+        self.assertIn("**Small finding, same PR.**", issue)
+        self.assertIn("Fixed in passing", issue)
+        self.assertIn("Fixed in passing", maintainer)
+
     def reference_triage(self):
         values = fb.read_config(self.config)
         body = (BRIEFS / "triage-session.md").read_text().split("\n---\n", 1)[1]
