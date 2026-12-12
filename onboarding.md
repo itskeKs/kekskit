@@ -285,7 +285,8 @@ maps the desktop app's session tools to the Codex app's thread tools. Run `$kit 
 available work, then `$kit issue <N>` to choose an issue or `$kit next` to use the picker. For
 `MERGE_BY=session`, the issue thread opens its PR/MR and hands it off to a fresh PR thread for
 review and merge. After confirming the merge, that thread starts the next eligible issue, even
-when no milestone is configured. Add the project name outside its checkout. To recover a stopped
+when no milestone is configured. Each successful task archives its own chat after reporting and
+confirming any required handoff. Add the project name outside its checkout. To recover a stopped
 PR/MR with no active owner, use `$kit pr <N>`, then `$kit next` after it merges. See
 [Working with Codex](REFERENCE.md#working-with-codex) for the other entry points.
 

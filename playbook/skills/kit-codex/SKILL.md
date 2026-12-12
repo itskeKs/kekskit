@@ -38,7 +38,7 @@ are not Codex tools. The mapping:
 | `start_session`               | `create_thread` (a peer task; non-blocking)                |
 | `detach_session`              | nothing; a peer task never wakes its starter               |
 | `set_session_title`           | the title at creation, plus the native rename if available |
-| `bind_pr`                     | none; sessions are not archived automatically             |
+| `bind_pr`                     | no PR binding; each task archives itself on success             |
 | `list_sessions`               | `list_threads`, then `read_thread` for a candidate         |
 
 - **List sessions:** match the project path and the issue/PR, not just a number
@@ -200,9 +200,7 @@ prompt in the same project.
    Never re-enable disabled skills.
 4. Tool mapping: `start_session` is `create_thread`; `detach_session` has no
    counterpart and is skipped; `set_session_title` is the native rename, or the
-   title was set at creation; `bind_pr` has no counterpart, so the final report
-   says that this session is not archived automatically; `list_sessions` is
-   `list_threads`. None of these requires switching models or starting a nested
+   title was set at creation; `list_sessions` is `list_threads`. None of these requires switching models or starting a nested
    CLI.
 5. Worktree: follow the project's claim mechanism from the issue or maintainer
    brief. A task worktree may serve as the claim only if it preserves the project's
@@ -224,3 +222,18 @@ prompt in the same project.
    acceptance runs follow point 3. Its successor is a fresh outcome task for the same outcome
    (`fill-brief.py outcome`, same title convention), started only where the brief says so, never
    one per issue.
+
+8. **Archive on success.** Only a Kit-launched task archives its own Desktop
+   thread. Finish the assigned work, required checks and cleanup first. Confirm
+   any required successor has a real thread ID in the intended project. An issue
+   task can finish at its verified PR handoff; a chain PR task must verify the
+   merge on main and resolve the next-issue selection. A verified end of the
+   chain with no eligible issue is a successful completion. For other roles,
+   use the completion conditions of their brief. Leave blocked, failed or
+   interrupted tasks, pending owner decisions and uncertain launches visible.
+   Publish the completion report in a user-visible commentary message before
+   archiving. Desktop can end the turn immediately on a successful archive.
+   As the last tool action, call `set_thread_archived` with `archived: true`
+   for the current thread. Never select a thread by title. If the tool is
+   unavailable or reports an error, report the archive status and preserve the
+   completed work and handoff.

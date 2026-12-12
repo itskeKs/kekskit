@@ -48,7 +48,8 @@ with Codex, on GitHub or GitLab.
   `/kit consolidate` merges a grown tier 3 backlog, once and only after your yes. `/kit scripts`
   lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes
   of a backlog for your yes, and `/kit outcome <id>` starts the session that works one of them. The
-  sessions themselves run as Claude Code sessions or as Codex threads.
+  sessions themselves run as Claude Code sessions or as Codex threads. Successful Codex tasks
+  archive their own chats after any required handoff.
 
 ## Findings, bundles and the inbox
 

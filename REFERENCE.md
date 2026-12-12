@@ -430,8 +430,8 @@ launch it. Repository rules still govern every task. For projects bootstrapped b
 port the `Context economy` and push/merge rules in `AGENTS.md` and the matching `CONTRIBUTING.md`
 paragraph when adopting the flow.
 
-Codex implements directly and names each thread `<project> #N: …`; finished threads stay in the
-sidebar until archived. The supplement reads the Claude skill, so link both:
+Codex implements directly and names each thread `<project> #N: …`; a successful Kit task archives its own chat after its report and any required handoff.
+Blocked tasks and uncertain handoffs stay visible for recovery. The supplement reads the Claude skill, so link both:
 
 ```bash
 ln -s ~/Developer/project-kit/playbook/skills/kit ~/.claude/skills/kit
