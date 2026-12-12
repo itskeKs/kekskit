@@ -82,12 +82,13 @@ maintainer instead of merging it and posts no comment on the issue or the PR.
 
 ## `/kit next`
 
-1. Run `python3 KIT/playbook/session-briefs/kit-status.py --json` (plus `<project>` outside a checkout).
+1. Run `python3 KIT/playbook/session-briefs/kit-status.py --json --picker` (plus `<project>` outside
+   a checkout). If the project's `picker_ok` is false, report its errors and stop.
 2. If a chain is already running (an issue in progress without PR, or an open PR whose newest
    marker is neither "Not merged" nor "Merged"), say so with the number and stop: one chain per
    project unless the user asks for a parallel one. With `MERGE_BY=maintainer` only an issue in
    progress without PR is a running chain: our open PRs wait for the maintainer.
-3. Pick the first open issue that has no PR, is not blocked, has no open owner question and is
+3. Use the project's `issues` and their `flags`. Pick the first open issue that has no PR, is not blocked, has no open owner question and is
    not in progress, by tier and order, not by issue number: ignore the issue with the project's
    inbox label (`INBOX_LABEL`, default `inbox`) and every issue without a tier label
    (`TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL`, defaults `tier:1`, `tier:2`, `tier:3`; read them
@@ -168,8 +169,8 @@ trigger and `/kit status` never suggests it. Refused with `MERGE_BY=maintainer`.
 Starts the orchestrator session for one outcome of a project that works by outcomes: it works the
 outcome's issues with one fresh subagent per task and merges them one after the other. It is a
 second way of working beside the chain of `/kit issue` and `/kit next`, which stays. Without `<id>`
-take the outcome of `outcomes.next` in `kit-status.py --json`, else the first outcome that is not
-`passed`.
+read `kit-status.py --json --picker`. If the project's `picker_ok` is false, report its errors and
+stop. Take the outcome of `outcomes.next`, else the first outcome that is not `passed`.
 
 1. Run `python3 KIT/playbook/session-briefs/fill-brief.py outcome <id> --out <scratchpad>/kit-brief.md`
    (outside a checkout: `outcome <project> <id>`). If it exits non-zero, show its one-line reason

@@ -122,7 +122,8 @@ class FillBriefTest(unittest.TestCase):
                                "--handover", "after PR").stdout
         self.assertIn("**Issue #7**", text)
         self.assertIn("after PR", text)
-        self.assertIn('--milestone "M1"', text)
+        self.assertIn('kit-status.py demo-project --json --picker --milestone "M1"', text)
+        self.assertIn("projects[0].picker_ok", text)
         self.assertNotIn("{{", text)
         for key in ("TASK", "REPO_PATH", "KIT_PATH", "MAIN_BRANCH", "MILESTONE", "HANDOVER",
                     "MERGE_METHOD", "LOCAL_GATE", "LOCK_MAX"):

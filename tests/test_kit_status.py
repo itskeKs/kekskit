@@ -743,12 +743,12 @@ class CommentAuthorTest(unittest.TestCase):
 class OutcomeFetchTest(unittest.TestCase):
     project = ks.project_from_env({}, "demo")
 
-    def fetch(self, host, roadmap=ROADMAP):
+    def fetch(self, host, roadmap=ROADMAP, picker=False):
         queue = ks.outcomes.parse(roadmap)
         errors, notes = [], []
         with ks.concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             started = ks.start_outcome_fetch(pool, host, self.project, queue)
-            found = ks.finish_outcome_fetch(pool, host, queue, started, errors, notes)
+            found = ks.finish_outcome_fetch(pool, host, queue, started, errors, notes, picker)
         return found, errors, notes
 
     def test_every_outcome_label_is_listed_and_only_what_no_list_holds_is_looked_up(self):
@@ -766,6 +766,13 @@ class OutcomeFetchTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(issues[15]["missing"], True)
         self.assertNotIn("missing", issues[11])
+
+    def test_picker_rejects_an_outcome_candidate_list_at_its_limit(self):
+        issues = [outcome_issue(n) for n in range(1, ks.OUTCOME_LIMIT + 1)]
+        found, errors, _ = self.fetch(FakeOutcomeHost({"outcome:checkout": issues}), picker=True)
+        self.assertIsNone(found)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("outcome issues outcome:checkout: may be incomplete", errors[0])
 
     def test_a_failed_call_is_an_error_line_and_leaves_the_view_out(self):
         for failing, line in (("outcome:wishlist", "outcome issues outcome:wishlist: gh: no answer for outcome:wishlist"),
@@ -931,6 +938,29 @@ if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in " ".join(args):
 if args[:2] == ["api", "user"]:
     print(json.dumps({{"login": "me-login"}}))
     sys.exit(0)
+if args[:2] == ["api", "repos/acme/empty/issues?state=open&per_page=100"]:
+    assert "--paginate" in args and "--slurp" in args, args
+    data = lambda n, labels, notes=0: {{"number": n, "title": f"issue {{n}}",
+        "labels": [{{"name": l}} for l in labels], "comments": notes}}
+    print(json.dumps([[data(n, []) for n in range(103, 3, -1)],
+                      [data(3, ["tier:1"], 101), data(2, ["tier:1"]),
+                       {{**data(1, ["tier:1"]), "pull_request": {{}}}}]]))
+    sys.exit(0)
+if args[:2] == ["api", "repos/acme/empty/issues/3/comments?per_page=100"]:
+    assert "--paginate" in args and "--slurp" in args, args
+    print(json.dumps([[{{"body": "ordinary note", "created_at": ago(40)}}] * 100,
+                      [{{"body": "Blocked: needs a decision", "created_at": ago(30)}}]]))
+    sys.exit(0)
+if args[:2] == ["api", "repos/acme/up/milestones?state=all&per_page=100"]:
+    assert "--paginate" in args and "--slurp" in args, args
+    print(json.dumps([[{{"number": 7, "title": "M1"}}]]))
+    sys.exit(0)
+if args[:2] == ["api", "repos/acme/up/issues?state=open&per_page=100&milestone=7"]:
+    data = lambda n, author, assignees: {{"number": n, "title": f"issue {{n}}", "comments": 0,
+        "labels": [], "user": {{"login": author}}, "assignees": [{{"login": a}} for a in assignees]}}
+    print(json.dumps([[data(11, "stranger", ["me-login"]), data(12, "me-login", [])],
+                      [data(1, "me-login", ["stranger"]), data(2, "stranger", [])]]))
+    sys.exit(0)
 if repo not in DATA:
     sys.stderr.write("GraphQL: Could not resolve to a Repository with the name '" + repo + "'. (repository)\\n")
     sys.exit(1)
@@ -973,11 +1003,18 @@ else:
 
 FAKE_GLAB = '''#!{python}
 import json, os, sys
+from urllib.parse import parse_qs, urlsplit
 args = sys.argv[1:]
 if args[0] != "api" or os.environ.get("GITLAB_HOST") != "gitlab.example.test":
     sys.stderr.write("401 Unauthorized (GITLAB_HOST=%s)\\n" % os.environ.get("GITLAB_HOST"))
     sys.exit(1)
 path = args[1]
+if os.environ.get("FAKE_CALL_LOG"):
+    with open(os.environ["FAKE_CALL_LOG"], "a") as log:
+        log.write(" ".join(args) + "\\n")
+if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in path:
+    sys.stderr.write("boom\\n")
+    sys.exit(1)
 def note(body, created, system=False, id=1, author="me"):
     return {{"id": id, "body": body, "created_at": created, "system": system, "author": {{"username": author}}}}
 if path == "user":
@@ -991,10 +1028,19 @@ elif path.startswith("projects/acme%2Fgl/merge_requests?"):
           "web_url": "https://gl/mr/3", "description": "Refs #2", "user_notes_count": 2}},
         {{"iid": 4, "title": "feat: four", "source_branch": "feat/four", "draft": False, "labels": [],
           "web_url": "https://gl/mr/4", "description": "", "user_notes_count": 0}}]))
-elif path.startswith("projects/acme%2Fgl/merge_requests/3/notes?") and "sort=desc" in path:
-    print(json.dumps([note("Not merged: waiting for the owner.", "2026-11-09T11:00:00.000Z", id=3),
-                      note("added 1 commit", "2026-11-09T10:30:00.000Z", True, 2),
-                      note("Round 1 of at most 5 pushed", "2026-11-09T10:00:00.000Z", id=1)]))
+elif path.startswith("projects/acme%2Fgl/merge_requests/3/notes?"):
+    marker = note("Not merged: waiting for the owner.", "2026-11-09T11:00:00.000Z", id=3)
+    if os.environ.get("FAKE_MR_HISTORY"):
+        system = [note("added a commit", "2026-11-09T12:00:00.000Z", True, n) for n in range(4, 105)]
+        if "sort=desc" in path:
+            print(json.dumps(system[:100]))
+        elif parse_qs(urlsplit(path).query)["page"] == ["1"]:
+            print(json.dumps([marker, *system[:99]]))
+        else:
+            print(json.dumps(system[99:]))
+    else:
+        print(json.dumps([marker, note("added 1 commit", "2026-11-09T10:30:00.000Z", True, 2),
+                          note("Round 1 of at most 5 pushed", "2026-11-09T10:00:00.000Z", id=1)]))
 elif path.startswith("projects/acme%2Fgl/labels?"):
     print(json.dumps([{{"name": "inbox"}}, {{"name": "tier:1"}}, {{"name": "bundle"}}]))
 elif path.startswith("projects/acme%2Fgl/issues?") and "created_after=" in path:
@@ -1007,11 +1053,25 @@ elif path.startswith("projects/acme%2Fgl/issues/1/notes?"):
     print(json.dumps([note("- [ ] raw code | Mahnung | 400 | abc | MR #3\\n- [ ] ? | file:2 | z | def | MR #3", "2026-11-09T08:00:00.000Z", id=7),
                       note("added label", "2026-11-09T08:30:00.000Z", True, 8),
                       note("Triage run 2026-11-09: 1 handled", "2026-11-09T09:00:00.000Z", id=9)]))
+elif path.startswith("projects/acme%2Fgl/issues?") and "milestone=" in path:
+    query = parse_qs(urlsplit(path).query)
+    assert query["milestone"] == ["Large & ready"] and query["state"] == ["opened"], query
+    assert query["per_page"] == ["100"] and query["scope"] == ["all"], query
+    page = query.get("page", ["1"])[0]
+    numbers = range(102, 2, -1) if page == "1" else (2, 1)
+    print(json.dumps([{{"iid": n, "title": f"issue {{n}}", "labels": ["tier:1"], "user_notes_count": 1}}
+                      for n in numbers]))
 elif path.startswith("projects/acme%2Fgl/issues?"):
     print(json.dumps([{{"iid": 2, "title": "gl blocked", "labels": ["tier:1", "bundle"], "web_url": "https://gl/issues/2", "user_notes_count": 1}},
                       {{"iid": 1, "title": "gl quiet", "labels": ["inbox"], "web_url": "https://gl/issues/1", "user_notes_count": 0}}]))
 elif path.startswith("projects/acme%2Fgl/issues/2/notes?"):
     print(json.dumps([note("Blocked: spec is wrong", "2026-11-09T09:00:00.000Z")]))
+elif path.startswith("projects/acme%2Fgl/issues/") and "/notes?" in path:
+    number = int(path.split("/")[3])
+    if number == 1:
+        print(json.dumps([note("Owner decision: go ahead", "2026-11-09T10:00:00.000Z")]))
+    else:
+        print(json.dumps([note("Blocked: waiting", "2026-11-09T10:00:00.000Z")]))
 elif path.startswith("projects/acme%2Fglo/"):
     rest = path[len("projects/acme%2Fglo/"):]
     glo = {{1: ("closed", ["outcome:ship"], 1), 2: ("opened", ["outcome:ship"], 1), 3: ("opened", ["outcome:ship"], 0), 4: ("opened", [], 0)}}
@@ -1329,6 +1389,58 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual([i["kind"] for i in doc["needs_you"]], ["chain_ended"])
         self.assertIn("#1 next in line", doc["needs_you"][0]["text"])
         self.assertIn("without a tier label, which are never picked", doc["needs_you"][0]["text"])  # the fixture has no tier labels
+
+    def test_picker_reads_older_github_issues_and_their_complete_comment_history(self):
+        project = self.document("empty", "--picker", "--milestone", "none")["projects"][0]
+        self.assertTrue(project["picker_ok"], project["errors"])
+        self.assertIsNone(project["milestone"])
+        issues = {i["number"]: i for i in project["issues"]}
+        self.assertEqual(len(issues), 102)
+        self.assertNotIn(1, issues)  # the Issues API also lists PRs
+        self.assertTrue(issues[3]["flags"]["blocked"])
+        self.assertTrue(issues[2]["checked"])
+        self.assertFalse(issues[2]["flags"]["blocked"])
+
+    def test_picker_reads_an_overridden_gitlab_milestone_and_all_candidate_notes(self):
+        project = self.document("gitlab", "--picker", "--milestone", "Large & ready")["projects"][0]
+        self.assertTrue(project["picker_ok"], project["errors"])
+        self.assertEqual(project["milestone"], "Large & ready")
+        issues = project["issues"]
+        self.assertEqual(len(issues), 102)
+        self.assertTrue(all(i["checked"] for i in issues))
+        self.assertEqual([i["number"] for i in issues if not i["flags"]["blocked"]], [1])
+        self.assertEqual(len(self.document("gitlab")["projects"][0]["issues"]), 2)
+
+    def test_picker_preserves_maintainer_ownership_on_both_hosts(self):
+        for stem, linked, unassigned in (("upstream", 11, 12), ("glm", 5, 6)):
+            with self.subTest(stem=stem):
+                project = self.document(stem, "--picker")["projects"][0]
+                self.assertTrue(project["picker_ok"], project["errors"])
+                self.assertEqual([i["number"] for i in project["issues"]], [linked, unassigned])
+                self.assertTrue(project["issues"][0]["flags"]["pr"])
+                self.assertFalse(project["issues"][1]["flags"]["pr"])
+
+    def test_outcome_picker_ignores_the_milestone_override(self):
+        project = self.document("glo", "--picker", "--milestone", "Unrelated")["projects"][0]
+        self.assertTrue(project["picker_ok"], project["errors"])
+        self.assertEqual(project["outcomes"]["next"]["number"], 3)
+
+    def test_picker_checks_gitlab_mr_markers_past_the_normal_status_window(self):
+        proc = self.run_script("gitlab", "--json", "--picker", env={**self.env, "FAKE_MR_HISTORY": "1"})
+        project = json.loads(proc.stdout)["projects"][0]
+        self.assertTrue(project["picker_ok"], project["errors"])
+        self.assertEqual(project["prs"][0]["marker"]["kind"], "not_merged")
+
+    def test_picker_marks_a_failed_later_page_or_candidate_comment_incomplete(self):
+        for failure, reason in (("page=2", "issue list"), ("/issues/102/notes", "issue #102")):
+            with self.subTest(failure=failure):
+                proc = self.run_script("gitlab", "--json", "--picker", "--milestone", "Large & ready",
+                                       env={**self.env, "FAKE_FAIL": failure})
+                doc = json.loads(proc.stdout)
+                project = doc["projects"][0]
+                self.assertFalse(project["picker_ok"])
+                self.assertTrue(any(error.startswith(reason + ":") for error in project["errors"]))
+                self.assertNotIn("chain_ended", [item["kind"] for item in doc["needs_you"]])
 
     def test_gitlab_project_uses_note_counts_graphql_ci_and_remote_host(self):
         project = self.document("gitlab")["projects"][0]

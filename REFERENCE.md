@@ -349,6 +349,13 @@ as merged, as before; the owner removes a dropped issue's label and lines by han
 
 ### The pick
 
+`kit-status.py <project> --json --picker` is the input to next-issue selection. For tier and
+maintainer ordering it reads all pages of matching open issues and their comments. A single
+project can use `--milestone NAME` to override the registered milestone, or `--milestone none`
+to search without that filter. Outcome ordering ignores this filter. A false `picker_ok`
+means the candidate data is incomplete. Report the project's errors and pause selection.
+The ordinary status view remains a bounded overview.
+
 `kit-status.py --json` carries, for a project with a section, an object `outcomes` with the list
 `outcomes` (per outcome its id, sentence, status, next issue, next action and its issues with mode,
 children, requires, hold, tier, evidence and skip reason), `next` (the pick), `skipped`,

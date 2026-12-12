@@ -9,7 +9,11 @@ open lines on the inbox issue, open bundles, open items per tier), the worktrees
 `<repo>-review-N`, and the merge, acceptance, triage and consolidate locks in /tmp. A final section "Needs you"
 collects what only the owner can resolve.
 
-    kit-status.py [project ...] [--json] [--no-issues]
+    kit-status.py [project ...] [--json] [--no-issues | --picker [--milestone NAME]]
+
+Use --picker for next-issue selection. It reads all matching tier or maintainer candidates and their
+comments, and sets picker_ok only when the data needed for selection is available. --milestone NAME
+overrides the registered filter for a single project; "none" removes the filter.
 
 A project argument is the name of an env file (`shop` for shop.env, not for shop-site.env) or, when no file
 has that name, a part of one (several arguments add up); without one all projects are read. Errors (auth,
@@ -50,6 +54,7 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from itertools import count
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
@@ -60,6 +65,7 @@ sys.path.insert(0, str(HERE))  # outcomes.py lies next to this script, whatever 
 import outcomes  # noqa: E402
 
 ISSUE_CAP = 25  # open issues shown without a milestone, and issues whose comments are fetched
+GITHUB_COMMENT_LIMIT = 100  # comments included by gh list and view
 ORPHAN_HOURS = 24  # an issue worktree without PR/MR that idle for longer is an orphan claim
 REMNANT_MINUTES = 30  # a lock naming a PR that is no longer open is a remnant after this long
 DEFAULT_LOCK_MAX = 120
@@ -68,6 +74,7 @@ WORKTREE_RE = re.compile(r"-(issue|review)-(\d+)$")
 INTAKE_DAYS = 7  # the window of "issues created and closed"
 DEFAULT_TIERS = ("tier:1", "tier:2", "tier:3")  # launch blocker, before launch, after launch
 OUTCOME_LIMIT = 200  # issues listed per outcome label (and the page limit of the same list on GitLab)
+OPEN_ISSUE_LIMIT = 1000  # open issues listed for the outcome view
 OUTCOME_NOTES_CAP = 100  # issues whose notes are fetched one by one (GitLab); open issues first
 OUTCOME_SHOWN = 5  # skipped candidates, unassigned issues and rules listed in the text block
 NOT_FOUND = re.compile(r"could not resolve to an issue|\b404\b", re.I)  # gh / glab: no such issue
@@ -484,7 +491,7 @@ def outcome_items(proj, running, add) -> None:
         first = view["unassigned"][0]
         add("unassigned", f"{len(view['unassigned'])} open issue(s) without an outcome are never picked: assign them (/kit queue);"
                           f" first #{first['number']} {first['title']}", first.get("url", ""))
-    if not proj.get("prs_ok") or proj.get("prs") or running:
+    if not proj.get("picker_ok", True) or not proj.get("prs_ok") or proj.get("prs") or running:
         return
     pick = view["next"]
     if pick:
@@ -540,7 +547,8 @@ def needs_you(projects) -> list:
         if "outcomes" in proj:  # works by outcomes; a view that could not be computed (None) picks nothing
             if proj["outcomes"] is not None:
                 outcome_items(proj, running, add)
-        elif proj.get("milestone") and proj.get("prs_ok") and proj.get("issues_ok") and (upstream or not proj.get("prs")) and not running:
+        elif (proj.get("picker_ok", True) and proj.get("milestone") and proj.get("prs_ok") and proj.get("issues_ok")
+              and (upstream or not proj.get("prs")) and not running):
             free = [i for i in proj.get("issues", [])
                     if i.get("checked", True) and not any(i["flags"].get(k) for k in ("pr", "blocked", "question", "in_progress"))]
             untiered = []
@@ -621,6 +629,10 @@ class GitHub:
 
     def __init__(self, project):
         self.p = project
+        parts = project.repo.rsplit("/", 2)
+        self.api_host = ["--hostname", parts[0]] if len(parts) == 3 else []
+        self.base = "repos/" + "/".join(parts[-2:])
+        self.pr_limit = 20 if project.merge_by == "maintainer" else 100
 
     @staticmethod
     def _comments(raw):
@@ -629,12 +641,12 @@ class GitHub:
 
     def login(self):
         """The login that `gh` is authenticated as."""
-        return _login(run_json(["gh", "api", "user"]), "login", "gh")
+        return _login(run_json(["gh", "api", "user", *self.api_host]), "login", "gh")
 
     def prs(self):
         if self.p.merge_by == "maintainer":
             return self.own_prs()
-        data = run_json(["gh", "pr", "list", "-R", self.p.repo, "--state", "open", "--limit", "100", "--json",
+        data = run_json(["gh", "pr", "list", "-R", self.p.repo, "--state", "open", "--limit", str(self.pr_limit), "--json",
                          "number,title,headRefName,isDraft,labels,url,body,comments,statusCheckRollup"])
         return [{"number": d["number"], "title": d["title"], "branch": d["headRefName"], "draft": bool(d["isDraft"]),
                  "labels": [label["name"] for label in d.get("labels") or []], "url": d.get("url", ""),
@@ -646,7 +658,7 @@ class GitHub:
         mergeability and the authors of the commits, which tell whether the maintainer has taken one over."""
         # 20, not 100: `commits` asks GitHub for up to 100 commits with up to 100 authors each per PR, and
         # 100 PRs of that exceed GraphQL's 500,000-node limit; 20 open PRs of our own is plenty.
-        data = run_json(["gh", "pr", "list", "-R", self.p.repo, "--state", "open", "--author", "@me", "--limit", "20", "--json",
+        data = run_json(["gh", "pr", "list", "-R", self.p.repo, "--state", "open", "--author", "@me", "--limit", str(self.pr_limit), "--json",
                          "number,title,headRefName,isDraft,labels,url,body,statusCheckRollup,reviewDecision,mergeable,commits,author"])
         return [{"number": d["number"], "title": d["title"], "branch": d["headRefName"], "draft": bool(d["isDraft"]),
                  "labels": [label["name"] for label in d.get("labels") or []], "url": d.get("url", ""),
@@ -671,6 +683,46 @@ class GitHub:
         return [{"number": d["number"], "title": d["title"], "url": d.get("url", ""),
                  "labels": [label["name"] for label in d.get("labels") or []], "comments": self._comments(d.get("comments"))}
                 for d in data]
+
+    def paged(self, path):
+        pages = run_json(["gh", "api", f"{self.base}/{path}", "--paginate", "--slurp", *self.api_host])
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise ToolError("gh: expected a paginated list")
+        return [item for page in pages for item in page]
+
+    def candidate_issues(self):
+        path = "issues?state=open&per_page=100"
+        if self.p.milestone:
+            milestones = self.paged("milestones?state=all&per_page=100")
+            milestone = next((m for m in milestones if m["title"] == self.p.milestone), None)
+            if milestone is None:
+                milestone = next((m for m in milestones if str(m["number"]) == self.p.milestone), None)
+            if milestone is None:
+                raise ToolError(f"gh: no milestone found with the title or number '{self.p.milestone}'")
+            path += f"&milestone={milestone['number']}"
+        login = self.login() if self.p.merge_by == "maintainer" else None
+        found = []
+        for issue in self.paged(path):
+            if "pull_request" in issue:
+                continue  # the repository issues endpoint also lists PRs
+            if login:
+                assignees = [a["login"] for a in issue.get("assignees") or []]
+                author = (issue.get("user") or {}).get("login")
+                if login not in assignees and (assignees or author != login):
+                    continue
+            found.append({"number": issue["number"], "title": issue["title"], "url": issue.get("html_url", ""),
+                          "labels": [label["name"] for label in issue.get("labels") or []],
+                          "comments": None if issue["comments"] else []})
+        return found
+
+    def candidate_comments(self, number):
+        raw = self.paged(f"issues/{number}/comments?per_page=100")
+        return _chronological([_comment(c.get("body"), c.get("created_at"), c.get("html_url"), (c.get("user") or {}).get("login"))
+                               for c in raw])
+
+    def complete_pr(self, pr, picker=False):
+        if picker:
+            pr["comments"] = self.candidate_comments(pr["number"])
 
     # Intake: the whole project, not the milestone view of issues(); each call is one number of the intake block.
     def open_issue_labels(self):
@@ -713,7 +765,7 @@ class GitHub:
         return self._outcome_issue(data)
 
     def open_issues(self):
-        data = run_json(["gh", "issue", "list", "-R", self.p.repo, "--state", "open", "--limit", "1000", "--json", "number,title,labels,url"])
+        data = run_json(["gh", "issue", "list", "-R", self.p.repo, "--state", "open", "--limit", str(OPEN_ISSUE_LIMIT), "--json", "number,title,labels,url"])
         return [{"number": d["number"], "title": d["title"], "url": d.get("url", ""),
                  "labels": [label["name"] for label in d.get("labels") or []]} for d in data]
 
@@ -729,6 +781,7 @@ class GitLab:
         self.p = project
         self.env = {"GITLAB_HOST": host} if host else {}
         self.base = f"projects/{quote(project.repo, safe='')}"
+        self.pr_limit = 100
 
     def api(self, path):
         return run_json(["glab", "api", f"{self.base}/{path}"], self.env)
@@ -741,9 +794,12 @@ class GitLab:
         """The username that `glab` is authenticated as."""
         return _login(run_json(["glab", "api", "user"], self.env), "username", "glab")
 
-    def notes(self, path):
-        """User notes of an MR or issue, oldest first; the newest 100 so that long threads keep their end."""
-        raw = self.api(f"{path}/notes?sort=desc&order_by=created_at&per_page=100")
+    def notes(self, path, full=False):
+        """User notes of an MR or issue, oldest first. Status reads the 100 newest entries."""
+        if full:
+            raw = self.paged(f"{path}/notes?sort=asc&order_by=created_at", pages=None)
+        else:
+            raw = self.api(f"{path}/notes?sort=desc&order_by=created_at&per_page=100")
         return _chronological([self._note(n) for n in raw if not n.get("system")])
 
     def ci_map(self):
@@ -755,7 +811,7 @@ class GitLab:
 
     def prs(self):
         own = self.p.merge_by == "maintainer"  # only our MRs; no notes, but commit authors and approval, fetched by complete_pr
-        raw = self.api("merge_requests?state=opened&per_page=100" + ("&scope=created_by_me" if own else ""))
+        raw = self.api(f"merge_requests?state=opened&per_page={self.pr_limit}" + ("&scope=created_by_me" if own else ""))
         try:
             ci = self.ci_map()
         except ToolError:
@@ -770,27 +826,39 @@ class GitLab:
                            "conflicts": bool(d.get("has_conflicts")), "commit_authors": None, "review": None})
         return found
 
-    def issues(self):
-        path = "issues?state=opened&per_page=100&order_by=created_at&sort=desc"
+    def issues(self, full=False):
+        path = "issues?state=opened&order_by=created_at&sort=desc"
         if self.p.milestone:
             path += f"&milestone={quote(self.p.milestone, safe='')}"
+
+        def fetch(query):
+            return self.paged(query, pages=None) if full else self.api(query + "&per_page=100")
+
         if self.p.merge_by == "maintainer":  # the owner's issues: assigned to the owner, or opened by the owner and not assigned
             data = {}
             for extra in ("&scope=assigned_to_me", "&scope=created_by_me&assignee_id=None"):
-                data.update({d["iid"]: d for d in self.api(path + extra)})
+                data.update({d["iid"]: d for d in fetch(path + extra)})
             raw = [data[number] for number in sorted(data)]
         else:
-            raw = self.api(path)
+            raw = fetch(path + ("&scope=all" if full else ""))
         return [{"number": d["iid"], "title": d["title"], "url": d.get("web_url", ""), "labels": list(d.get("labels") or []),
                  "comments": [] if not d.get("user_notes_count") else None} for d in raw]
 
+    def candidate_issues(self):
+        return self.issues(full=True)
+
+    def candidate_comments(self, number):
+        return self.notes(f"issues/{number}", full=True)
+
     def paged(self, path, pages=10):
-        """All entries of a list endpoint, 100 per page, at most `pages` pages."""
+        """Entries of a list endpoint, 100 per page. With pages=None, read to the end."""
         found = []
-        for page in range(1, pages + 1):
+        for page in count(1):
             part = self.api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+            if not isinstance(part, list):
+                raise ToolError("glab: expected a paginated list")
             found += part
-            if len(part) < 100:
+            if len(part) < 100 or page == pages:
                 break
         return found
 
@@ -833,14 +901,14 @@ class GitLab:
 
     def open_issues(self):
         return [{"number": d["iid"], "title": d["title"], "url": d.get("web_url", ""), "labels": list(d.get("labels") or [])}
-                for d in self.paged("issues?state=opened")]
+                for d in self.paged("issues?state=opened", OPEN_ISSUE_LIMIT // 100)]
 
-    def complete_pr(self, pr):
+    def complete_pr(self, pr, picker=False):
         """Fetch what prs() left open (None): the notes and, without the GraphQL answer, the pipeline."""
         failure = None
         if pr["comments"] is None:
             try:
-                pr["comments"] = self.notes(f"merge_requests/{pr['number']}")
+                pr["comments"] = self.notes(f"merge_requests/{pr['number']}", full=picker)
             except ToolError as exc:
                 failure = exc
         if pr["ci"] is None:
@@ -1001,7 +1069,7 @@ def start_outcome_fetch(pool, host, project, queue) -> dict:
             "open": {pool.submit(host.open_issues): "open"}}
 
 
-def finish_outcome_fetch(pool, host, queue, started, errors, notes):
+def finish_outcome_fetch(pool, host, queue, started, errors, notes, picker=False):
     """(issues, open_issues) for outcomes.evaluate(), or None after an error line when a call failed. Looks up the issues
     the section names that no label list holds (missing: the host does not know the number) and fetches the notes of
     GitLab issues that have some; a failed notes call is an error line and leaves that issue's comments unchecked."""
@@ -1009,9 +1077,15 @@ def finish_outcome_fetch(pool, host, queue, started, errors, notes):
     listed, more = settle(started["open"], errors, lambda _: "open issue list")
     if failures or more:
         return None
+    if picker and len(listed["open"]) >= OPEN_ISSUE_LIMIT:
+        errors.append(f"open issue list: may be incomplete at the {OPEN_ISSUE_LIMIT}-issue limit")
+        return None
     issues = {}
     for label, found in sorted(by_label.items()):
         if len(found) >= OUTCOME_LIMIT:
+            if picker:
+                errors.append(f"outcome issues {label}: may be incomplete at the {OUTCOME_LIMIT}-issue limit")
+                return None
             notes.append(f"outcome issues {label}: the first {OUTCOME_LIMIT} are listed, there may be more")
         for issue in found:
             issues.setdefault(issue["number"], issue)
@@ -1023,13 +1097,19 @@ def finish_outcome_fetch(pool, host, queue, started, errors, notes):
     for number in wanted:
         issues[number] = looked[number] or {"number": number, "title": "", "url": "", "state": "closed", "labels": [],
                                             "comments": None, "missing": True}
-    pending = sorted((n for n, issue in issues.items() if issue["comments"] is None and not issue.get("missing")),
+    pending = sorted((n for n, issue in issues.items() if not issue.get("missing")
+                      and (issue["comments"] is None or (picker and len(issue["comments"]) >= GITHUB_COMMENT_LIMIT))),
                      key=lambda n: (issues[n]["state"] != "open", -n))
-    if len(pending) > OUTCOME_NOTES_CAP:
+    if not picker and len(pending) > OUTCOME_NOTES_CAP:
         notes.append(f"outcome issues: comments fetched for {OUTCOME_NOTES_CAP} of {len(pending)} issues that have some (capped)")
         pending = pending[:OUTCOME_NOTES_CAP]
-    fetched, _ = settle({pool.submit(host.issue_comments, number): number for number in pending}, errors,
-                        lambda number: f"outcome issue #{number}")
+    if not pending:
+        return issues, listed["open"]
+    comments = host.candidate_comments if picker else host.issue_comments
+    fetched, failures = settle({pool.submit(comments, number): number for number in pending}, errors,
+                               lambda number: f"outcome issue #{number}")
+    if picker and failures:
+        return None
     for number, comments in fetched.items():
         issues[number]["comments"] = comments
     return issues, listed["open"]
@@ -1069,18 +1149,20 @@ def new_result(project):
             "prs_ok": False, "issues_ok": False}
 
 
-def collect_project(project, now, include_issues=True, lock_dir="/tmp"):
+def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=False):
     """Everything for one project. Never raises: problems land in result['errors']."""
     res = new_result(project)
+    if picker:
+        res["picker_ok"] = False
     errors = res["errors"]
     try:
-        _collect(project, now, include_issues, lock_dir, res)
+        _collect(project, now, include_issues, lock_dir, res, picker)
     except Exception as exc:  # a bug or surprise in one project must not hide the others
         errors.append(f"{type(exc).__name__}: {exc}")
     return res
 
 
-def _collect(project, now, include_issues, lock_dir, res):
+def _collect(project, now, include_issues, lock_dir, res, picker):
     errors, abbr = res["errors"], project.pr_abbr
     remote = True
     if project.host_cli not in ("gh", "glab"):
@@ -1101,8 +1183,11 @@ def _collect(project, now, include_issues, lock_dir, res):
         wt_future = pool.submit(collect_worktrees, project, now)
         host = make_host(project) if remote else None
         pr_future = pool.submit(host.prs) if remote else None
-        issue_future = pool.submit(host.issues) if remote and include_issues else None
-        intake_future = pool.submit(collect_intake, project, host, now) if remote and include_issues and project.merge_by != "maintainer" else None
+        issue_future = None
+        if remote and include_issues and (not picker or queue is None):
+            issue_future = pool.submit(host.candidate_issues if picker else host.issues)
+        intake_future = (pool.submit(collect_intake, project, host, now)
+                         if remote and include_issues and not picker and project.merge_by != "maintainer" else None)
         outcome_start = start_outcome_fetch(pool, host, project, queue) if queue is not None else None
 
         worktrees = []
@@ -1116,6 +1201,8 @@ def _collect(project, now, include_issues, lock_dir, res):
             try:
                 prs = pr_future.result()
                 res["prs_ok"] = True
+                if picker and len(prs) >= host.pr_limit:
+                    errors.append(f"{abbr} list: may be incomplete at the {host.pr_limit}-item limit")
             except ToolError as exc:
                 errors.append(f"{abbr} list: {exc}")
         issues = []
@@ -1133,18 +1220,23 @@ def _collect(project, now, include_issues, lock_dir, res):
         if res["issues_ok"] and project.milestone and not issues:
             res["notes"].append(f"milestone '{project.milestone}' has no open issues (or the name is misspelled)")
         shown = issues
-        if issues and not project.milestone and len(issues) > ISSUE_CAP:
+        if not picker and issues and not project.milestone and len(issues) > ISSUE_CAP:
             more = "+" if len(issues) >= 100 else ""
             res["notes"].append(f"showing the newest {ISSUE_CAP} of {len(issues)}{more} open issues (capped)")
             shown = issues[-ISSUE_CAP:]
         to_fetch = [i for i in shown if i["comments"] is None]
-        if len(to_fetch) > ISSUE_CAP:
+        if not picker and len(to_fetch) > ISSUE_CAP:
             res["notes"].append(f"comments fetched for {ISSUE_CAP} of {len(to_fetch)} issues that have some (capped)")
             to_fetch = to_fetch[:ISSUE_CAP]
 
-        pr_jobs = {pool.submit(host.complete_pr, pr): pr for pr in prs
-                   if pr["comments"] is None or pr["ci"] is None or pr.get("commit_authors", []) is None or pr.get("review", "") is None}
-        issue_jobs = {pool.submit(host.issue_comments, i["number"]): i for i in to_fetch}
+        pr_jobs = {pool.submit(host.complete_pr, pr, picker): pr for pr in prs
+                   if (pr["comments"] is None or pr["ci"] is None or pr.get("commit_authors", []) is None
+                       or pr.get("review", "") is None
+                       or (picker and len(pr["comments"]) >= GITHUB_COMMENT_LIMIT))}
+        issue_jobs = {}
+        if to_fetch:
+            comments = host.candidate_comments if picker else host.issue_comments
+            issue_jobs = {pool.submit(comments, i["number"]): i for i in to_fetch}
         for job in concurrent.futures.as_completed(list(pr_jobs) + list(issue_jobs)):
             try:
                 result = job.result()
@@ -1153,7 +1245,7 @@ def _collect(project, now, include_issues, lock_dir, res):
             except ToolError as exc:
                 target = pr_jobs.get(job)
                 errors.append(f"{abbr} #{target['number']}: {exc}" if target else f"issue #{issue_jobs[job]['number']}: {exc}")
-        fetched = finish_outcome_fetch(pool, host, queue, outcome_start, errors, res["notes"]) if outcome_start else None
+        fetched = finish_outcome_fetch(pool, host, queue, outcome_start, errors, res["notes"], picker) if outcome_start else None
 
     upstream = project.merge_by == "maintainer"
     own = set(git_identity(project)) if upstream else set()
@@ -1196,16 +1288,20 @@ def _collect(project, now, include_issues, lock_dir, res):
     res["locks"] = collect_locks(project, now, lock_dir, open_numbers if res["prs_ok"] else None)
 
     if queue is None:
+        if picker:
+            res["picker_ok"] = res["issues_ok"] and res["prs_ok"] and not errors
         return
     res["outcomes"] = None  # the project works by outcomes; None until the view is computed (never a tier pick instead)
     if fetched is not None and not res["prs_ok"]:
         res["notes"].append("outcomes not evaluated: the PR list is unknown")
-    elif fetched is not None and (authors := evidence_authors(host, project, errors)) is not None:
+    elif fetched is not None and (not picker or not errors) and (authors := evidence_authors(host, project, errors)) is not None:
         outcome_issues, open_issues = fetched
         outcome_flags(outcome_issues, res["prs"], worktrees)
         res["outcomes"] = outcomes.evaluate(queue, outcome_issues, open_issues, label_prefix=project.outcome_label_prefix,
                                             tier_labels=project.tier_labels, inbox_label=project.inbox_label, pr_abbr=abbr, source=source,
                                             evidence_authors=authors)
+    if picker:
+        res["picker_ok"] = res["outcomes"] is not None and not errors
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1349,8 +1445,13 @@ def main(argv=None) -> int:
     parser.add_argument("projects", nargs="*", help="a project file name, else a part of one; default: the project of the current directory, the projects below it, else all")
     parser.add_argument("--all", action="store_true", help="all projects, even when run inside a project checkout")
     parser.add_argument("--json", action="store_true", help="print one JSON document instead of text")
-    parser.add_argument("--no-issues", action="store_true", help="skip the issue list (faster; no issue flags or chain check)")
+    issue_mode = parser.add_mutually_exclusive_group()
+    issue_mode.add_argument("--no-issues", action="store_true", help="skip the issue list (faster; no issue flags or chain check)")
+    issue_mode.add_argument("--picker", action="store_true", help="read all next-issue candidates, with a picker_ok completeness flag")
+    parser.add_argument("--milestone", help="override the milestone with --picker for one project; 'none' removes the filter")
     args = parser.parse_args(argv)
+    if args.milestone is not None and not args.picker:
+        parser.error("--milestone requires --picker")
 
     root = config_root()
     names = list(args.projects)
@@ -1365,11 +1466,16 @@ def main(argv=None) -> int:
     for name in names:
         if not any(name.lower() in p.stem.lower() for p in projects):
             print(f"warning: no project file name contains {name!r}", file=sys.stderr)
+    if args.milestone is not None:
+        if len(projects) != 1:
+            parser.error("--milestone requires a single project")
+        milestone = args.milestone.strip()
+        projects = [projects[0]._replace(milestone="" if milestone.lower() == "none" else milestone)]
 
     now = datetime.now(timezone.utc)
     lock_dir = os.environ.get("PROJECT_KIT_LOCK_DIR", "/tmp")
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(projects)) as pool:
-        results = list(pool.map(lambda p: collect_project(p, now, not args.no_issues, lock_dir), projects))
+        results = list(pool.map(lambda p: collect_project(p, now, not args.no_issues, lock_dir, args.picker), projects))
     items = needs_you(results)
     if args.json:
         print(json.dumps({"generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "projects": results, "needs_you": items},

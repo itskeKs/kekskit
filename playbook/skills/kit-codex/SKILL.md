@@ -160,10 +160,11 @@ prompt in the same project.
      for an Outcomes project. Exclude this task from the running-chain check and
      exclude the issue it just handled, including after a no-PR check or a merge
      that leaves the issue open. If `outcomes.next` picks that issue, report why
-     the picker did not advance and stop. Preserve a specified milestone filter for the
-     tier picker. If the milestone overrides the registered filter, obtain
-     candidates using issue brief step 11 and apply the `$kit next` ordering.
-     `none` means no milestone filter. Keep the eligibility and duplicate checks,
+     the picker did not advance and stop. Read the candidates with
+     `kit-status.py <project> --json --picker`. Pass `--milestone` with any specified
+     override as one literal argument. `none` means no milestone filter.
+     If the project's `picker_ok` is false, report its errors and stop.
+     Keep the eligibility and duplicate checks,
      including active tasks, claims and open PRs. When there is no
      eligible pick, report why and end. Otherwise start one fresh issue task with
      `fill-brief.py issue <project> <next> --handover "after merge"` and the
