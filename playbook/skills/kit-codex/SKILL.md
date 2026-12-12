@@ -119,7 +119,12 @@ prompt in the same project.
    merges and posts no comments on issues or PRs.
 2. **Handoffs in the default issue chain (`MERGE_BY=session`):**
 
-   - **Issue task.** Use the issue brief through step 10. After opening and
+   - **Issue task.** Use the issue brief through step 10. For the default chain,
+     open the PR/MR ready for review and verify the host's draft flag before
+     handoff. If this task created it as a draft by mistake, mark it ready
+     (`gh pr ready` on GitHub, `glab mr update --ready` on GitLab) and verify
+     the flag again. Preserve any draft requested by the owner or project and
+     report that the chain is paused. After opening and
      verifying the PR, finish all branch edits and pushes, release any locks and
      clean up task-owned processes. Leave the open PR's worktree under the
      project's rules. If the user asked to stop at the PR, report that you
@@ -138,7 +143,9 @@ prompt in the same project.
      issue task gives this PR task ownership and satisfies only the manual brief's
      two-hour freshness check. Confirm the PR is open and matches the handed-off
      issue, source, target and SHA before touching it. Recheck for another owner,
-     parked state and other exits. Claim the project's review worktree exclusively
+     parked state and other exits. Check draft status before starting review or
+     taking the merge lock. Continue with a draft only after the owner releases
+     it and the host confirms it is ready. Claim the project's review worktree exclusively
      before any writes. If a review worktree already exists or `git worktree add`
      loses a race, stop and preserve it. Apply the maintainer brief's CI, independent
      review, fixes, acceptance, stack, lock and SHA-matched merge rules. For an
