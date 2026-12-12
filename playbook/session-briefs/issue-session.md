@@ -2,6 +2,8 @@
 
 This file is a prompt for a new chat that works on exactly one issue, from claiming it to the merge of its {{HOST_PR_ABBR}}. Replace the placeholders and copy everything below the separator line. `fill-brief.py` in this folder does both from a project file outside the repository: `fill-brief.py init <repo-path>` once, then `fill-brief.py issue <repo-path> <issue-no> --copy`. Placeholders in `{{…}}` are the project tokens of the kit (values: the project's onboarding, [onboarding.md](../../onboarding.md)); placeholders in `<…>` you fill in by hand. Normally a running issue session fills in the prompt and uses it to start its successor session as soon as its own {{HOST_PR_ABBR}} is open (step 11); the owner starts only the first session of a chain, from a new, empty chat. A {{HOST_PR_ABBR}} that no session is working on any more is brought to completion by the [maintainer session](maintainer-session.md); recorded findings are turned into work by the [triage session](triage-session.md). A project that groups its backlog into outcomes (a section `## Outcomes` in its `docs/roadmap.md`) can also work a whole outcome in one session, the [outcome session](outcome-session.md), which uses the steps of this prompt as its building blocks; there the next issue comes from the outcomes' order and `--mode` says how the issue is worked.
 
+In the default Codex chain, the [Codex skill](../skills/kit-codex/SKILL.md) overrides the handoff after opening the PR/MR. It starts a fresh PR task using the maintainer brief.
+
 | Placeholder | Value |
 |---|---|
 | `<TASK>` | `Issue #N` |

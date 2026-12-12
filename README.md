@@ -10,8 +10,9 @@ with Codex, on GitHub or GitLab.
 
 - **Rules for the agents in your repo.** A working contract (`AGENTS.md`), design rules, a docs
   skeleton, issue and pull request templates, CI, a protected main branch.
-- **One issue, one session.** Every issue is worked by its own agent session, from claiming it to
-  the merge. A fresh agent reviews the change. Findings inside the issue's scope are fixed in rounds.
+- **A fresh task for each issue.** In Claude Code the issue session works from claim to merge. By
+  default in Codex, an issue thread opens the PR or MR and a fresh PR thread owns review through
+  merge. An independent agent reviews the change. Findings inside scope are fixed in rounds.
 - **Acceptance from the user's side.** Every issue says what a user does and sees afterwards. An
   agent that never sees the code tries exactly that before the merge. Per milestone, you accept.
 - **A backlog that does not flood.** What a review or an acceptance run finds outside the issue's
@@ -34,14 +35,15 @@ with Codex, on GitHub or GitLab.
   whole outcome. Without an Outcomes section in the roadmap, the chain by tier stays as it is, and
   repositories that someone else merges do not use outcomes. See
   [workflow.md](playbook/workflow.md), "Working by outcomes".
-- **A chain that keeps going.** When a session has opened its pull request, it starts the session
-  for the next issue. Several chains can run in parallel.
+- **A chain that keeps going.** In Codex, the PR thread starts a fresh thread for the next eligible
+  issue after confirming the merge. Claude Code uses the configured handover timing.
 - **Repositories that someone else merges.** With `MERGE_BY=maintainer` in the project file, a
   session hands its pull request over to the maintainer instead of merging it, posts no comment on
   their issues or pull requests, and stops when the maintainer pushes to it.
 - **`/kit` in Claude Code, `$kit` in Codex.** `/kit status` shows what is running and what waits for
   you, how many issues were opened and closed in the last seven days, how full the inbox is and how
-  many issues are open per tier. `/kit next` starts the next issue by tier. `/kit bug <text>` turns
+  many issues are open per tier. Use `$kit issue N` in Codex to choose an issue or `$kit next` to
+  start the next eligible issue. `/kit bug <text>` turns
   a sentence into an issue and starts its session. `/kit triage` empties the inbox.
   `/kit consolidate` merges a grown tier 3 backlog, once and only after your yes. `/kit scripts`
   lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes

@@ -48,9 +48,10 @@ are not Codex tools. The mapping:
   and use the original worktree/lock checks as well. Never infer that a foreign
   worktree is abandoned.
 - **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, `/kit consolidate`, `/kit outcome` and `/kit next`
-  request one new task, after the original eligibility and duplicate checks (for `/kit outcome`
-  also: no running task for the same outcome). Use `list_projects`,
-  match the registered `REPO_PATH` on the current host exactly, and use its
+  start the requested work after the original eligibility and duplicate checks (for `/kit outcome`
+  also: no running task for the same outcome). `$kit status` is read-only. Offer `$kit issue N` for
+  a chosen issue or `$kit next` for the picker, with the project name outside its checkout. Use
+  `list_projects`, match the registered `REPO_PATH` on the current host exactly, and use its
   returned project ID with `create_thread`. Do not choose a similarly named
   project or silently switch host. If the project or tool is unavailable, explain
   the missing prerequisite; do not launch a CLI substitute.
@@ -60,18 +61,21 @@ are not Codex tools. The mapping:
   explicitly requested them. Do not use a fork or a collaboration subagent as the
   independent issue/maintainer task.
 - **Title:** exactly the original's convention with `PROJECT_NAME` from the project
-  file, verbatim: `<PROJECT_NAME> #<N>` at creation, and the task renames itself to
-  `<PROJECT_NAME> #<N>: <issue title>` (issue) or
-  `<PROJECT_NAME> #<issue>: review <PR_ABBR> <N>` (maintainer) once it has read the
-  issue; a triage task is named `<PROJECT_NAME>: triage`, a consolidation task `<PROJECT_NAME>: consolidate` and an outcome task
+  file, verbatim: `<PROJECT_NAME> #<N>` at issue creation, and the task renames itself to
+  `<PROJECT_NAME> #<N>: <issue title>` after reading it. A PR task starts as
+  `<PROJECT_NAME> #<issue>: review <PR_ABBR> <N>` (original fallback if there is no linked issue).
+  A triage task is named `<PROJECT_NAME>: triage`, a consolidation task `<PROJECT_NAME>: consolidate` and an outcome task
   `<PROJECT_NAME> outcome <id>` at creation, and each keeps that name. Never substitute the
   product's marketing name, a slogan or a summary of the work; `kit-status.py` and the owner match
   sessions by this prefix.
 - **Prepare the prompt:** generate the original brief with `fill-brief.py` as
   documented, using a unique task-owned temporary directory for `--out`. Put the
-  user's actual request first, then the full "Codex execution rules" section
-  below, then the generated brief under the heading "Session brief". Do not
-  invent authorization. Read the brief only to compose that prompt. Remove the
+  user's actual request first, then the full "Codex execution rules" section below,
+  the task's role and any handoff details specified there, then the generated brief
+  under "Session brief". For `$kit issue` and `$kit next` with `MERGE_BY=session`,
+  pass `--handover "after merge"` even if an older project file says `after PR`.
+  An explicit `--handover "after PR"` opts into the original parallel workflow.
+  Carry forward any explicit stop after the PR or after this issue. Remove the
   temporary brief and directory after the call, including on failure.
 - **Links:** return only the task identifier/link actually supplied by the tool;
   do not invent a `#<sessionId>` URL or treat a pending `clientThreadId` as
@@ -91,44 +95,114 @@ are not Codex tools. The mapping:
 
 ## Codex execution rules
 
-This section applies to a Codex task started by this skill. It translates the
-brief's Claude mechanics into Codex; it does not change the kit's flow, which is
-the same in both hosts: one session takes an issue from claiming it to the merge
-and then starts its successor as `<HANDOVER>` says.
+This section applies to Codex tasks started by this skill and governs the handoff
+points in the shared briefs. In the default issue chain, a fresh issue task opens
+the PR or MR, a fresh PR task owns it through review and merge, and that task
+starts the next eligible issue after verifying the merge. Each task gets a fresh
+prompt in the same project.
 
 1. The target repository's current `AGENTS.md` and the brief apply, in that
    order. Preserve the user's actual request, scope, and the authorization
    boundaries the brief itself draws (owner user checks, "Owner decision", stack
    handling, the merge lock, the review-round limit, the local gates). Do not
-   change standing project rules to fit a brief, and do not add approval steps
-   the brief does not have: the merge of the task's own PR after the fresh review,
-   green CI and the gates is authorized by the brief, no chat confirmation is
-   needed for it. Ask the owner only where the brief asks. A brief for a project
-   with `MERGE_BY=maintainer` has no merge at all: it hands the PR over to the
-   maintainer and posts no comment on any issue or PR.
-2. Handover: follow `<HANDOVER>` exactly as a Claude session would. At the point
-   the brief names (after the PR, or after the merge), start the successor with
-   `create_thread` in the same project, the same title convention and a brief
-   generated with `fill-brief.py issue <next>` as described above, at most one
-   successor per task. If no issue qualifies, end the chain as the brief says.
+   change standing project rules to fit a brief. Follow the user's existing
+   authorization and the tools' permission requirements for starting tasks and
+   mutating the host. A `$kit issue` or `$kit next` request for the default chain
+   covers its fresh issue and PR tasks and successor handoffs to the extent the
+   current tools accept it. Carry that actual request unchanged, including any
+   stop condition, as authorization. The current task's role and brief specify
+   what it works on. When authorized, continue without another approval.
+   When a launch is unavailable or unauthorized, report how to resume, with the
+   project name where needed. After an uncertain launch, look up the exact
+   project and task. Report any pending or unresolved launch and stop further
+   attempts until that is resolved. A project with `MERGE_BY=maintainer` never
+   merges and posts no comments on issues or PRs.
+2. **Handoffs in the default issue chain (`MERGE_BY=session`):**
+
+   - **Issue task.** Use the issue brief through step 10. After opening and
+     verifying the PR, finish all branch edits and pushes, release any locks and
+     clean up task-owned processes. Leave the open PR's worktree under the
+     project's rules. If the user asked to stop at the PR, report that you
+     relinquished ownership and end.
+     Otherwise start one fresh PR task using `fill-brief.py maintainer <project>
+     <PR number>`. Pass only the registered project, issue and PR numbers, the
+     verified source branch, target branch, head SHA and absolute issue
+     worktree path, and the continuation settings (milestone and any stop
+     condition), alongside the actual request and execution rules. Hand over
+     post-merge cleanup of that claim and its branch. End without running
+     steps 11–17 or making further changes to the PR or branch. If the handoff
+     cannot start because initial verification or creation failed, report the
+     state of the PR and that you relinquished ownership. If there is no pending
+     or live PR thread, give the standalone recovery command below.
+   - **PR task.** Read the issue and PR from the host. A direct handoff from the
+     issue task gives this PR task ownership and satisfies only the manual brief's
+     two-hour freshness check. Confirm the PR is open and matches the handed-off
+     issue, source, target and SHA before touching it. Recheck for another owner,
+     parked state and other exits. Claim the project's review worktree exclusively
+     before any writes. If a review worktree already exists or `git worktree add`
+     loses a race, stop and preserve it. Apply the maintainer brief's CI, independent
+     review, fixes, acceptance, stack, lock and SHA-matched merge rules. For an
+     outcome issue, use the issue brief's "Evidence" step and comment pattern
+     after merge or on a qualifying exit. Once the host reports it merged and
+     the merge commit is on the fetched main branch, finish the brief's cleanup
+     and run the next-issue selection below. This is the exception to the
+     maintainer brief's "no successor" rule. If the PR exits unmerged, report
+     the reason and the standalone `$kit pr N` recovery command for when the
+     blocker clears. Once recovered and merged, `$kit next` resumes the chain.
+   - **No PR.** Follow the issue brief's `reconcile` and `check` paths when they
+     finish on main and do not open a PR. Post their evidence, then clean up
+     and select the next issue at their step 11 checkpoint. A blocked issue can
+     hand over only after its claim has been released as the brief prescribes.
+     If the task could not claim the issue, report the conflicting owner or
+     leftover and stop.
+   - **Next issue.** Honor an explicit stop after the current issue. Use the same
+     project and picker as `$kit next`, including `outcomes.next` and its `mode`
+     for an Outcomes project. Exclude this task from the running-chain check and
+     exclude the issue it just handled, including after a no-PR check or a merge
+     that leaves the issue open. If `outcomes.next` picks that issue, report why
+     the picker did not advance and stop. Preserve a specified milestone filter for the
+     tier picker. If the milestone overrides the registered filter, obtain
+     candidates using issue brief step 11 and apply the `$kit next` ordering.
+     `none` means no milestone filter. Keep the eligibility and duplicate checks,
+     including active tasks, claims and open PRs. When there is no
+     eligible pick, report why and end. Otherwise start one fresh issue task with
+     `fill-brief.py issue <project> <next> --handover "after merge"` and the
+     applicable mode and milestone.
+
+   A standalone `$kit pr` keeps the original recovery brief and ends with its PR.
+   To recover a just-opened PR in the default chain immediately, run `$kit pr N`
+   and explicitly confirm that the previous owner ended and relinquished it or
+   was aborted. Carry that confirmation into the recovery prompt as the maintainer
+   brief's aborted-session exception after ruling out a pending launch or live
+   owner. This also covers a requested stop after opening the PR or an early
+   exit before initial verification. All other recovery
+   checks still apply. `MERGE_BY=maintainer` and
+   explicit `--handover "after PR"` retain the shared issue brief's own review,
+   handover and successor timing, using the Codex thread tools. Honor any
+   explicit stop and start at most one successor issue per task. `$kit outcome`
+   keeps its own orchestration (point 7).
 3. Codex is the session. Where the brief delegates implementation to Codex
    (`codex-task`), implement directly in this task. Where it requires an agent
    with fresh context that sees only listed inputs (the `verifier` review of the
    PR, the blind acceptance run), use a separate Codex thread or subagent that
-   receives exactly those inputs and nothing from this task's history. If no
-   such tool is available, do the review in this task and state in the PR comment
-   (in a `MERGE_BY=maintainer` brief: in the PR description) that it was not independent; never claim an independent review you did not
-   run. Never re-enable disabled skills.
+   receives exactly those inputs and nothing from this task's history. The fresh
+   PR task still needs its own independent verifier. If an independent verifier
+   or required blind acceptance run cannot be started, report the missing check
+   and take the exit before merging or declaring readiness for the maintainer.
+   Never re-enable disabled skills.
 4. Tool mapping: `start_session` is `create_thread`; `detach_session` has no
    counterpart and is skipped; `set_session_title` is the native rename, or the
    title was set at creation; `bind_pr` has no counterpart, so the final report
    says that this session is not archived automatically; `list_sessions` is
    `list_threads`. None of these requires switching models or starting a nested
    CLI.
-5. Worktree: the task's own worktree replaces the brief's worktree claim; branch
-   name, commits, PR and everything else follow the brief. Clean up only
-   resources this task created and owns. Preserve the owner's changes, foreign
-   worktrees, branches and locks, production, and shared test services. Never
+5. Worktree: follow the project's claim mechanism from the issue or maintainer
+   brief. A task worktree may serve as the claim only if it preserves the project's
+   duplicate detection and exclusive ownership. For the handed-off issue worktree,
+   use the post-merge cleanup in the project rules only after checking that the
+   handoff covers that claim, the tree is clean, and nothing is running there.
+   Otherwise clean up only resources this task created and owns. Preserve the
+   owner's changes, foreign worktrees, branches and locks, production, and shared test services. Never
    follow a generic forced worktree removal or compose cleanup from the brief when
    ownership or project authorization is missing. Honor project-specific
    container, database, lock, and worktree rules. Remove disposable task briefs

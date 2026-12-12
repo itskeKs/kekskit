@@ -2,6 +2,8 @@
 
 This file is a prompt for a new chat that the owner starts by hand for exactly one {{HOST_PR_ABBR}} that no session is working on any more. Normally the [issue session](issue-session.md) takes its issue to the merge itself; the maintainer session is the special case: a {{HOST_PR_ABBR}} that was parked and has been released, one that waited for the owner and whose answer is now on the {{HOST_PR_ABBR}} or issue, a stack member whose session ended before the base merged (the session of the base usually starts this case itself after its merge), one whose session was aborted, or one from outside the kit. Which case applies is usually stated by the "Not merged" comment on the {{HOST_PR_ABBR}}. Replace the placeholders and copy everything below the separator line. `fill-brief.py` in this folder does both from a project file outside the repository: `fill-brief.py init <repo-path>` once, then `fill-brief.py maintainer <repo-path> <pr-no> --copy`. Placeholders in `{{…}}` are the kit's project tokens (values: the project's onboarding, [onboarding.md](../../onboarding.md)); placeholders in `<…>` you fill in by hand, with the same values as in the issue session.
 
+The [Codex skill](../skills/kit-codex/SKILL.md) also uses this brief for the PR task in its default issue chain. That task receives ownership directly from the issue task and starts the next issue after confirming the merge.
+
 | Placeholder | Value |
 |---|---|
 | `<PR_NO>` | Number of the {{HOST_PR_ABBR}} this session brings to completion |

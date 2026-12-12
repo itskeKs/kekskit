@@ -105,10 +105,11 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
   another round. At most five rounds: a finding that still needs a push after the
   fifth means no merge. Blind acceptance runs: at most two per {{HOST_PR_ABBR}}; a repeat checks only
   the changed steps. <!-- proven -->
-- A session pushes only its own {{HOST_PR_ABBR}} branch and merges only the {{HOST_PR_ABBR}} it works on: after
-  a fresh review by an agent that gets nothing from the session's context, on green CI, under the
-  merge lock (Context economy). Codex and subagents never push or merge. Never push to
-  `{{DEFAULT_BRANCH}}`. <!-- proven -->
+- A session pushes only the branch of the {{HOST_PR_ABBR}} it owns and merges that {{HOST_PR_ABBR}} only
+  after a fresh review by an agent that gets nothing from its context, on green CI, under the merge
+  lock (Context economy). Delegated Codex workers and subagents never push or merge. In the default
+  Codex chain, the issue task opens the {{HOST_PR_ABBR}} and the PR task receives ownership for review,
+  fixes and merge. Never push to `{{DEFAULT_BRANCH}}`. <!-- proven -->
 - Progress is code, tests and a commit. Do not create state, contract, receipt, evidence, handoff,
   hash or audit files, do not build sequential repair or review chains that pass such files
   along, and write no new plan, log or status documents; decisions go into the issue, the
@@ -191,15 +192,17 @@ Codex hook) is subject matter, not attribution. <!-- proven -->
 One issue per session, cut to fit a 64k context (the outcome session below excepted). Read only the
 files the issue names; read large files with `rg -n` and line ranges. <!-- proven -->
 
-A session has exactly one task: one issue, from claim to merge. The one exception is the outcome
-session of a project whose `docs/roadmap.md` has an `## Outcomes` section: its task is one outcome,
-never a second one, and every task inside it (a build, a review round, an acceptance run) is one
-fresh subagent. The next issue gets a new session
+A session has exactly one task. In Claude Code the issue session owns the issue from claim to
+merge and starts the next issue at the configured handover. In the default Codex chain an issue
+task stops writing when it opens and hands off its {{HOST_PR_ABBR}} to a fresh PR task. That task
+owns review and merge, and starts the next eligible issue after it verifies the merge. A standalone
+PR recovery task ends with its own {{HOST_PR_ABBR}}. The outcome session of a project whose
+`docs/roadmap.md` has an `## Outcomes` section works one outcome, and every task inside it
+(a build, a review round, an acceptance run) is one fresh subagent. The next issue gets a new session
 with an empty context, never the same chat and never a fork of it: every further task in the same
-chat pays for the whole previous history on every step. As soon as its {{HOST_PR}} is open, a
-session starts its successor for the next issue with the filled-in brief (or names it in its
-report), then stays with its own {{HOST_PR_ABBR}} until it is merged or a fixed exit applies. It never
-waits for the owner; a {{HOST_PR_ABBR}} that needs the owner is left with a "Not merged" comment, and
+chat pays for the whole previous history on every step. The session that owns the open {{HOST_PR_ABBR}}
+stays with it until merge or a fixed exit. It never waits for the owner; a {{HOST_PR_ABBR}} that
+needs the owner is left with a "Not merged" comment, and
 a maintainer session that the owner starts by hand finishes it, like any other {{HOST_PR_ABBR}} that no
 session works on any more. Sessions do not message each other; what another session must know is
 a comment on the issue or {{HOST_PR_ABBR}}; an issue a session gives up before its {{HOST_PR_ABBR}} gets a

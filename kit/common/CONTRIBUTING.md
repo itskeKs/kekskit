@@ -81,9 +81,10 @@ links and also runs `make -s lint` when the Makefile defines a `lint` target.
 6. `make lint` green before every push; `make test` (the whole suite) before the merge — CI
    runs it on every {{HOST_PR_ABBR}}. A gate CI cannot run (for example a build that needs
    macOS) runs locally on the pushed commit, and the {{HOST_PR_ABBR}} body names that commit
-   and the result. A change is merged by the session that made it, or by a maintainer
-   session for a {{HOST_PR_ABBR}} no session works on any more, after a fresh review and on
-   green CI; the implementers a session delegates to never push or merge.
+   and the result. The session that owns the {{HOST_PR_ABBR}} merges it after a fresh review and on
+   green CI. In the default Codex chain that is the fresh PR task that receives the open
+   {{HOST_PR_ABBR}} from the issue task. A manual maintainer session can take over a {{HOST_PR_ABBR}}
+   no session owns. The implementers a session delegates to never push or merge.
 
 ## Opening a {{HOST_PR}}
 

@@ -262,7 +262,7 @@ Every issue gets its own session with empty context, which takes it from claimin
 (to the handover to the maintainer, where the project file says `MERGE_BY=maintainer`: see below);
 the templates are in [playbook/session-briefs/](playbook/session-briefs/) (`<KIT_PATH>`
 in the templates is the kit's local path, because the playbook does not live in the project). The
-owner starts only the beginning of a chain, after that each session starts its successor session
+owner starts only the beginning of a chain. In Claude Code each issue session starts its successor
 itself: with `<HANDOVER>` = `after PR` as soon as its own PR/MR is open, with `after merge` only
 after its merge, so that one issue at a time is in progress ([Workflow](playbook/workflow.md), "One
 session, one task"). Start with `after merge`; switch to `after PR` once the chain runs smoothly.
@@ -281,10 +281,15 @@ the project name, and `/kit status` covers all registered projects.
 
 In Codex the same commands run as `$kit …`: link the supplement once with
 `ln -s <KIT_PATH>/playbook/skills/kit-codex ~/.agents/skills/kit`. It reads the Claude skill and
-maps the desktop app's session tools to the Codex app's thread tools, so a task started there
-follows the same brief, including the handover and the merge, and names itself
-`<project> #N: …` like a Claude session. Two differences remain: Codex implements directly instead
-of delegating to `codex-task`, and a finished task is not archived automatically. By hand:
+maps the desktop app's session tools to the Codex app's thread tools. Run `$kit status` to see the
+available work, then `$kit issue <N>` to choose an issue or `$kit next` to use the picker. For
+`MERGE_BY=session`, the issue thread opens its PR/MR and hands it off to a fresh PR thread for
+review and merge. After confirming the merge, that thread starts the next eligible issue, even
+when no milestone is configured. Add the project name outside its checkout. To recover a stopped
+PR/MR with no active owner, use `$kit pr <N>`, then `$kit next` after it merges. See
+[Working with Codex](REFERENCE.md#working-with-codex) for the other entry points.
+
+For the original Claude Code workflow by hand:
 
 1. A new, empty chat with the [issue session](playbook/session-briefs/issue-session.md) and
    `<TASK>` = first issue of the milestone; `playbook/session-briefs/fill-brief.py issue <repo-path> <N>

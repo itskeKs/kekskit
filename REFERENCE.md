@@ -25,9 +25,10 @@ repository. Project rules (`.claude/rules/`, `.cursor/rules/`) are not copied.
 attaches them.
 
 A change follows this path. The owner keeps a roadmap with milestones. Each backlog item becomes an
-issue in a spec format, with a user check that says what a user does and sees. One session per
-issue takes it from claiming to merge. It works in its own worktree, writes tests red first and
-opens the PR (GitLab: MR). A fresh `verifier` agent reviews it, and the session fixes the findings
+issue in a spec format, with a user check that says what a user does and sees. The issue session
+works in its own worktree, writes tests red first and opens the PR (GitLab: MR). Claude Code keeps
+ownership in that session. In the default Codex chain a fresh PR task takes ownership. An
+independent `verifier` reviews it, and the session that owns the PR fixes the findings
 in rounds. A small finding outside the scope is fixed in that PR and listed under "Fixed in
 passing"; every other one, and every finding after the third review, when the scope is frozen, is
 recorded: a line on the open bundle of its class, on the open issue that covers it, or on the
@@ -35,11 +36,12 @@ project's inbox issue, which a triage session later sorts (an issue of its own o
 tier 2 line; a blocker-category finding or a core journey step a user cannot finish is filed at
 once). A procedure of several commands that sessions
 keep running by hand is recorded the same way, with the class `repeat`; the triage session turns it
-into an issue for a script and asks the owner first. As soon as its PR is open, or after its merge, the session starts a successor session for
-the next unblocked issue. Before the merge of a PR with a user check, a blind acceptance agent
+into an issue for a script and asks the owner first. In Claude Code the issue session starts the
+next unblocked issue at the configured handover. By default in Codex the PR task does so after
+confirming its merge. Before the merge of a PR with a user check, a blind acceptance agent
 without code access tries the user check. Per milestone it runs over all core journeys, and the
-owner accepts the result. A maintainer session exists only for PRs that no session works on
-anymore. Merges run one at a time under a short lock, so CI has checked exactly what lands.
+owner accepts the result. A manual maintainer session can recover a PR with no active owner.
+Merges run one at a time under a short lock, so CI has checked exactly what lands.
 
 In a repository where someone else merges (an upstream project we contribute to), the project file
 says `MERGE_BY=maintainer`. The same briefs then switch blocks: the session claims its issue by
@@ -153,9 +155,8 @@ If you use other tooling for these pieces, provide equivalents before you start 
    `/kit outcome <id>` ([Outcomes](#outcomes)). Before the first session, set up the findings intake once per project: the labels, the
    inbox issue and `INBOX_ISSUE` in the project file ([onboarding.md](onboarding.md), step 8).
 
-Each session merges its own PR (with `MERGE_BY=maintainer`: hands it over) and starts its successor.
 All sessions of a project run on one machine, because the merge lock and the worktree claims live
-under `/tmp`.
+under `/tmp`. See [Working with Codex](#working-with-codex) for the default Codex handoffs.
 
 ## Repository layout
 
@@ -395,11 +396,10 @@ the other under the merge lock, posts the evidence records, and ends when the ou
 nothing in it can be worked. The chain of issue sessions keeps working in the same project; its
 sessions pick through the same view.
 
-The outcome session is the one exception to "a session has exactly one task: one issue": its task is
-one outcome, and inside it every build, review round and acceptance run is a fresh subagent. The
-rule says so in `kit/common/AGENTS.md` ("Context economy") and in [workflow.md](playbook/workflow.md)
-("One session, one task"); a project bootstrapped before adds the exception to the same paragraph of
-its own `AGENTS.md`. The briefs name the project to the scripts by its file name in
+The outcome session has one task: one outcome. Every build, review round and acceptance run inside
+it is a fresh subagent. The rule is in `kit/common/AGENTS.md` ("Context economy") and in
+[workflow.md](playbook/workflow.md) ("One session, one task"). The briefs name the project to the
+scripts by its file name in
 `~/.config/project-kit/briefs/`, `<PROJECT_FILE>`, and `kit-status.py <name>` takes a whole file
 name before a part of one, so `shop` is `shop.env` and not `shop-site.env`.
 
@@ -407,11 +407,24 @@ name before a part of one, so `shop` is `shop.env` and not `shop-site.env`.
 
 Codex is a full host for the kit, not only a worker. The supplement skill in
 `playbook/skills/kit-codex/` runs the `/kit` commands as `$kit` and maps the Claude desktop app's
-session tools to the Codex app's thread tools. A task started there follows the same brief,
-including the handover to its successor and the merge, and names itself `<project> #N: …` like a
-Claude session. Two differences remain: Codex implements directly instead of delegating to
-`codex-task`, and a finished task is not archived automatically. The supplement reads the Claude
-skill, so link both:
+session tools to the Codex app's thread tools. `$kit status` is read-only. `$kit issue N` for a
+chosen issue or `$kit next` for the picker starts a fresh issue thread. Supply the registered
+project name outside its checkout. For `MERGE_BY=session`, the default is sequential: the issue
+thread opens the PR and hands off to a fresh PR thread, which owns independent review, fixes,
+acceptance and merge. After verifying the merge on main, it uses the `$kit next` picker and starts
+the next eligible issue in a fresh thread. This also works without a configured milestone.
+
+A request to stop after the issue ends the chain there. `$kit pr N` remains standalone recovery
+once a PR has no active owner, and `$kit outcome` still starts an outcome orchestrator. Explicit
+`--handover "after PR"` opts into the original parallel workflow. With `MERGE_BY=maintainer`, the
+owner's upstream handover and the maintainer's authority still apply. Successor launches follow the
+user's authorization and available tools, and tasks report the resume command when they cannot
+launch it. Repository rules still govern every task. For projects bootstrapped before this change,
+port the `Context economy` and push/merge rules in `AGENTS.md` and the matching `CONTRIBUTING.md`
+paragraph when adopting the flow.
+
+Codex implements directly and names each thread `<project> #N: …`; finished threads stay in the
+sidebar until archived. The supplement reads the Claude skill, so link both:
 
 ```bash
 ln -s ~/Developer/project-kit/playbook/skills/kit ~/.claude/skills/kit
