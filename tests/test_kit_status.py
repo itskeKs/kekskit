@@ -938,11 +938,18 @@ if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in " ".join(args):
 if args[:2] == ["api", "user"]:
     print(json.dumps({{"login": "me-login"}}))
     sys.exit(0)
-if args[:2] == ["api", "repos/acme/empty/issues?state=open&per_page=100"]:
+if args[:2] == ["api", "repos/acme/empty/milestones?state=all&per_page=100"]:
+    print(json.dumps([[{{"number": 7, "title": "M1"}}]]))
+    sys.exit(0)
+if args[:2] in (
+    ["api", "repos/acme/empty/issues?state=open&per_page=100"],
+    ["api", "repos/acme/empty/issues?state=open&per_page=100&milestone=7"],
+):
     assert "--paginate" in args and "--slurp" in args, args
     data = lambda n, labels, notes=0: {{"number": n, "title": f"issue {{n}}",
         "labels": [{{"name": l}} for l in labels], "comments": notes}}
-    print(json.dumps([[data(n, []) for n in range(103, 3, -1)],
+    extra = {{103: ["tier:2"], 102: ["tier:1", "inbox"], 101: ["tier:1", "bundle"]}}
+    print(json.dumps([[data(n, extra.get(n, [])) for n in range(103, 3, -1)],
                       [data(3, ["tier:1"], 101), data(2, ["tier:1"]),
                        {{**data(1, ["tier:1"]), "pull_request": {{}}}}]]))
     sys.exit(0)
@@ -1023,11 +1030,12 @@ elif path == "graphql":
     print(json.dumps({{"data": {{"project": {{"mergeRequests": {{"nodes": [
         {{"iid": "3", "headPipeline": {{"status": "FAILED"}}}}, {{"iid": "4", "headPipeline": None}}]}}}}}}}}))
 elif path.startswith("projects/acme%2Fgl/merge_requests?"):
-    print(json.dumps([
+    found = [
         {{"iid": 3, "title": "Draft: fix: three", "source_branch": "fix/three", "draft": True, "labels": ["parked"],
           "web_url": "https://gl/mr/3", "description": "Refs #2", "user_notes_count": 2}},
         {{"iid": 4, "title": "feat: four", "source_branch": "feat/four", "draft": False, "labels": [],
-          "web_url": "https://gl/mr/4", "description": "", "user_notes_count": 0}}]))
+          "web_url": "https://gl/mr/4", "description": "", "user_notes_count": 0}}]
+    print(json.dumps(found[:1] if os.environ.get("FAKE_ONLY_NOTED_MR") else found))
 elif path.startswith("projects/acme%2Fgl/merge_requests/3/notes?"):
     marker = note("Not merged: waiting for the owner.", "2026-11-09T11:00:00.000Z", id=3)
     if os.environ.get("FAKE_MR_HISTORY"):
@@ -1400,6 +1408,85 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(issues[3]["flags"]["blocked"])
         self.assertTrue(issues[2]["checked"])
         self.assertFalse(issues[2]["flags"]["blocked"])
+
+    def test_next_is_bounded_and_uses_roadmap_then_issue_number_inside_a_tier(self):
+        docs = self.empty / "docs"
+        docs.mkdir()
+        roadmap = docs / "roadmap.md"
+        roadmap.write_text("# Roadmap\n\n## Milestones\n\n- M1: #2 #101\n")
+        git("add", "docs/roadmap.md", cwd=self.empty)
+        git("commit", "-qm", "Old roadmap", cwd=self.empty)
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.empty)
+        roadmap.write_text(
+            "# Roadmap\n\n## Milestones\n\n### Previous\n\n- #2\n\n"
+            "### 1 M1: gates and specs\n\n1. #103\n2. #102\n3. [#101](https://gh/issues/101)\n\n"
+            "## Open decisions\n\n- #2\n"
+        )
+        for args, expected in (((), 101), (("--milestone", "7"), 101),
+                               (("--milestone", "none"), 2), (("--exclude-issue", "101"), 2)):
+            with self.subTest(args=args):
+                proc = self.run_script("--next", *args, cwd=self.empty)
+                self.assertLess(len(proc.stdout), 2000)
+                result = json.loads(proc.stdout)
+                self.assertTrue(result["picker_ok"], result["errors"])
+                self.assertEqual(result["next"]["number"], expected)
+                self.assertEqual(result["next"]["mode"], "implement")
+                self.assertEqual(result["counts"]["untiered"], 97)
+                self.assertNotIn("issues", result)
+
+    def test_next_skips_a_leftover_claim_branch(self):
+        git("branch", "issue-2", cwd=self.demo)
+        config = Path(self.env["PROJECT_KIT_CONFIG"]) / "briefs" / "empty.env"
+        config.write_text(config.read_text().replace(str(self.empty), str(self.demo)))
+        result = json.loads(self.run_script("empty", "--next", "--milestone", "none").stdout)
+        self.assertEqual(result["next"]["number"], 101)
+        self.assertEqual(result["counts"]["leftover_branch"], 1)
+        self.assertEqual(result["running"], {"kind": "issue", "number": 7})
+
+    def test_next_preserves_gitlab_milestone_running_guard_and_eligibility(self):
+        args = ("gitlab", "--next", "--milestone", "Large & ready")
+        for extra_env, running in (({}, {"kind": "pr", "number": 4}), ({"FAKE_ONLY_NOTED_MR": "1", "FAKE_MR_HISTORY": "1"}, None)):
+            with self.subTest(running=running):
+                proc = self.run_script(*args, env={**self.env, **extra_env})
+                self.assertLess(len(proc.stdout), 2000)
+                result = json.loads(proc.stdout)
+                self.assertTrue(result["picker_ok"], result["errors"])
+                self.assertEqual(result["milestone"], "Large & ready")
+                self.assertEqual(result["running"], running)
+                self.assertEqual(result["next"]["number"], 1)
+                self.assertEqual(result["counts"]["blocked"], 101)
+        result = json.loads(self.run_script(*args, "--exclude-issue", "1").stdout)
+        self.assertIsNone(result["next"])
+
+    def test_next_maintainer_picks_only_the_owners_issues_and_waiting_prs_are_not_running(self):
+        for stem, expected in (("upstream", 12), ("glm", 6)):
+            with self.subTest(stem=stem):
+                result = json.loads(self.run_script(stem, "--next").stdout)
+                self.assertTrue(result["picker_ok"], result["errors"])
+                self.assertIsNone(result["running"])
+                self.assertEqual(result["next"]["number"], expected)
+
+    def test_next_projects_outcomes_and_stops_if_the_picker_returns_the_current_issue(self):
+        args = ("glo", "--next", "--milestone", "Unrelated")
+        result = json.loads(self.run_script(*args).stdout)
+        self.assertTrue(result["picker_ok"], result["errors"])
+        self.assertEqual((result["next"]["number"], result["next"]["outcome"], result["next"]["mode"]),
+                         (3, "ship", "reconcile"))
+        self.assertEqual(result["counts"]["unassigned"], 1)
+        self.assertNotIn("outcomes", result)
+        result = json.loads(self.run_script(*args, "--exclude-issue", "3").stdout)
+        self.assertIsNone(result["next"])
+        self.assertEqual(result["stop"], "current_issue")
+
+    def test_next_stops_with_bounded_diagnostics_when_candidate_data_is_incomplete(self):
+        proc = self.run_script("gitlab", "--next", "--milestone", "Large & ready",
+                               env={**self.env, "FAKE_FAIL": "/notes"})
+        self.assertLess(len(proc.stdout), 2000)
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["picker_ok"])
+        self.assertIsNone(result["next"])
+        self.assertGreater(result["counts"]["errors"], len(result["errors"]))
+        self.assertTrue(any("boom" in error for error in result["errors"]))
 
     def test_picker_reads_an_overridden_gitlab_milestone_and_all_candidate_notes(self):
         project = self.document("gitlab", "--picker", "--milestone", "Large & ready")["projects"][0]

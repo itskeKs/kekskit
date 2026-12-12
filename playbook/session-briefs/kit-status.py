@@ -9,11 +9,12 @@ open lines on the inbox issue, open bundles, open items per tier), the worktrees
 `<repo>-review-N`, and the merge, acceptance, triage and consolidate locks in /tmp. A final section "Needs you"
 collects what only the owner can resolve.
 
-    kit-status.py [project ...] [--json] [--no-issues | --picker [--milestone NAME]]
+    kit-status.py [project ...] [--json] [--no-issues | --picker | --next] [--milestone NAME]
 
-Use --picker for next-issue selection. It reads all matching tier or maintainer candidates and their
-comments, and sets picker_ok only when the data needed for selection is available. --milestone NAME
-overrides the registered filter for a single project; "none" removes the filter.
+Use --next for one compact next-issue decision, or --picker for full candidate data. Both read all
+matching tier or maintainer candidates and their comments and set picker_ok only when selection data
+is available. --milestone NAME overrides the registered filter for one project; "none" removes it.
+--next accepts --exclude-issue N for a successor selection.
 
 A project argument is the name of an env file (`shop` for shop.env, not for shop-site.env) or, when no file
 has that name, a part of one (several arguments add up); without one all projects are read. Errors (auth,
@@ -77,6 +78,7 @@ OUTCOME_LIMIT = 200  # issues listed per outcome label (and the page limit of th
 OPEN_ISSUE_LIMIT = 1000  # open issues listed for the outcome view
 OUTCOME_NOTES_CAP = 100  # issues whose notes are fetched one by one (GitLab); open issues first
 OUTCOME_SHOWN = 5  # skipped candidates, unassigned issues and rules listed in the text block
+NEXT_DETAILS = 5  # samples per diagnostic in the compact decision
 NOT_FOUND = re.compile(r"could not resolve to an issue|\b404\b", re.I)  # gh / glab: no such issue
 OPEN_LINE = re.compile(r"^[ \t]*[-*][ \t]+\[ \](?:[ \t]|$)", re.M)  # an unticked line of the inbox: "- [ ] ..."
 
@@ -692,6 +694,7 @@ class GitHub:
 
     def candidate_issues(self):
         path = "issues?state=open&per_page=100"
+        title = self.p.milestone
         if self.p.milestone:
             milestones = self.paged("milestones?state=all&per_page=100")
             milestone = next((m for m in milestones if m["title"] == self.p.milestone), None)
@@ -700,6 +703,7 @@ class GitHub:
             if milestone is None:
                 raise ToolError(f"gh: no milestone found with the title or number '{self.p.milestone}'")
             path += f"&milestone={milestone['number']}"
+            title = milestone["title"]
         login = self.login() if self.p.merge_by == "maintainer" else None
         found = []
         for issue in self.paged(path):
@@ -713,7 +717,7 @@ class GitHub:
             found.append({"number": issue["number"], "title": issue["title"], "url": issue.get("html_url", ""),
                           "labels": [label["name"] for label in issue.get("labels") or []],
                           "comments": None if issue["comments"] else []})
-        return found
+        return found, title
 
     def candidate_comments(self, number):
         raw = self.paged(f"issues/{number}/comments?per_page=100")
@@ -845,7 +849,7 @@ class GitLab:
                  "comments": [] if not d.get("user_notes_count") else None} for d in raw]
 
     def candidate_issues(self):
-        return self.issues(full=True)
+        return self.issues(full=True), self.p.milestone
 
     def candidate_comments(self, number):
         return self.notes(f"issues/{number}", full=True)
@@ -1149,16 +1153,19 @@ def new_result(project):
             "prs_ok": False, "issues_ok": False}
 
 
-def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=False):
+def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=False, next_only=False, exclude_issue=None):
     """Everything for one project. Never raises: problems land in result['errors']."""
     res = new_result(project)
     if picker:
         res["picker_ok"] = False
     errors = res["errors"]
+    milestone_title = project.milestone
     try:
-        _collect(project, now, include_issues, lock_dir, res, picker)
+        milestone_title = _collect(project, now, include_issues, lock_dir, res, picker)
     except Exception as exc:  # a bug or surprise in one project must not hide the others
         errors.append(f"{type(exc).__name__}: {exc}")
+    if next_only:
+        return compact_next(project, res, milestone_title, exclude_issue)
     return res
 
 
@@ -1176,6 +1183,7 @@ def _collect(project, now, include_issues, lock_dir, res, picker):
         remote = False
 
     queue = source = None
+    milestone_title = project.milestone
     if remote and include_issues and project.merge_by != "maintainer":  # only these projects can work by outcomes
         queue, source = outcomes.load(project.repo_path, project.main_branch)
 
@@ -1208,7 +1216,10 @@ def _collect(project, now, include_issues, lock_dir, res, picker):
         issues = []
         if issue_future:
             try:
-                issues = sorted(issue_future.result(), key=lambda i: i["number"])
+                found = issue_future.result()
+                if picker:
+                    found, milestone_title = found
+                issues = sorted(found, key=lambda i: i["number"])
                 res["issues_ok"] = True
             except ToolError as exc:
                 errors.append(f"issue list: {exc}")
@@ -1290,7 +1301,7 @@ def _collect(project, now, include_issues, lock_dir, res, picker):
     if queue is None:
         if picker:
             res["picker_ok"] = res["issues_ok"] and res["prs_ok"] and not errors
-        return
+        return milestone_title
     res["outcomes"] = None  # the project works by outcomes; None until the view is computed (never a tier pick instead)
     if fetched is not None and not res["prs_ok"]:
         res["notes"].append("outcomes not evaluated: the PR list is unknown")
@@ -1302,16 +1313,135 @@ def _collect(project, now, include_issues, lock_dir, res, picker):
                                             evidence_authors=authors)
     if picker:
         res["picker_ok"] = res["outcomes"] is not None and not errors
+    return milestone_title
 
 
 # ---------------------------------------------------------------------------------------------
-# Output
+# Next-issue decision and output
 # ---------------------------------------------------------------------------------------------
 
 
 def clip(text: str, width: int) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def roadmap_issue_order(roadmap, milestone):
+    """Positions of issue references in the configured milestone's Markdown lists."""
+    if not milestone:
+        return {}
+    marker = milestone.casefold()
+    scope_depth = None
+    milestones_depth = None
+    order = {}
+    for line in roadmap.splitlines():
+        heading = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        if heading:
+            depth, name = len(heading[1]), heading[2].casefold()
+            if scope_depth is not None and depth <= scope_depth:
+                scope_depth = None
+            if milestones_depth is not None and depth <= milestones_depth:
+                milestones_depth = None
+            if name == "milestones":
+                milestones_depth = depth
+            title = re.sub(r"^\d+[.)]?\s+", "", name)
+            if marker in (name, title, title.partition(":")[0].strip()):
+                scope_depth = depth
+            continue
+        item = re.match(r"^\s*(?:[-*+]|\d+[.)])\s+(.+)$", line)
+        if not item:
+            continue
+        label, _, refs = item[1].partition(":")
+        if scope_depth is not None:
+            refs = item[1]
+        elif milestones_depth is None or label.strip().casefold() != marker:
+            continue
+        for number in re.findall(r"(?<![\w&/])#(\d+)\b|/issues/(\d+)\b", refs):
+            order.setdefault(int(number[0] or number[1]), len(order))
+    return order
+
+
+def running_chain(result):
+    """One running issue claim without a PR, or an active PR in a session-merge project."""
+    claims = [wt["number"] for wt in result["worktrees"] if wt["kind"] == "issue" and not wt["pr"]]
+    if claims:
+        return {"kind": "issue", "number": min(claims)}
+    if result["merge_by"] == "session":
+        for pr in result["prs"]:
+            if (pr["marker"] or {}).get("kind") not in ("not_merged", "merged"):
+                return {"kind": "pr", "number": pr["number"]}
+    return None
+
+
+def next_tier_issue(project, result, milestone_title, exclude_issue, leftover, counts):
+    roadmap = outcomes.read_roadmap(project.repo_path)[0] if milestone_title else ""
+    positions = roadmap_issue_order(roadmap, milestone_title)
+    upstream = project.merge_by == "maintainer"
+    eligible = []
+    for issue in result["issues"]:
+        number, flags = issue["number"], issue["flags"]
+        if number == exclude_issue:
+            continue
+        if not upstream and project.inbox_label in issue["labels"]:
+            counts["inbox"] += 1
+            continue
+        tier = 0 if upstream else tier_of(issue["labels"], project.tier_labels)
+        if tier is None:
+            counts["untiered"] += 1
+        reasons = [key for key in ("pr", "blocked", "question", "in_progress") if flags[key]]
+        if number in leftover:
+            reasons.append("leftover_branch")
+        for reason in reasons:
+            counts[reason] += 1
+        if tier is not None and not reasons:
+            eligible.append(((tier, positions.get(number, len(positions)), number), issue))
+    return {**min(eligible, key=lambda row: row[0])[1], "mode": "implement"} if eligible else None
+
+
+def next_item(item, keys):
+    """Project a picker row, limiting free-form tracker text but keeping exact issue URLs."""
+    return {key: clip(item[key], 200) if key in ("title", "reason", "text") else item[key]
+            for key in keys if key in item}
+
+
+def compact_next(project, result, milestone_title, exclude_issue):
+    """One bounded decision, independent of the number of scanned candidates."""
+    view = result.get("outcomes")
+    order = "outcomes" if "outcomes" in result else ("maintainer" if project.merge_by == "maintainer" else "tier")
+    decision = {"project": project.stem, "name": project.name, "repo": project.repo, "host_cli": project.host_cli,
+                "pr_abbr": project.pr_abbr, "merge_by": project.merge_by, "milestone": result["milestone"],
+                "picker_ok": False, "running": None, "order": order, "next": None, "stop": None}
+    errors = result["errors"]
+    counts = {"errors": 0}
+    pick = None
+    if result["picker_ok"] and not errors:
+        try:
+            branches = run_cmd(["git", "-C", project.repo_path, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/issue-*"])
+        except (ToolError, OSError) as exc:
+            errors.append(f"issue branches: {exc}")
+        else:
+            claims = {wt["number"] for wt in result["worktrees"] if wt["kind"] == "issue"}
+            leftover = {int(m[1]) for branch in branches.splitlines() if (m := re.fullmatch(r"issue-(\d+)", branch))} - claims
+            decision["picker_ok"] = True
+            decision["running"] = running_chain(result)
+            if view is not None:
+                pick = view["next"]
+                if pick and (pick["number"] == exclude_issue or pick["number"] in leftover):
+                    decision["stop"] = "current_issue" if pick["number"] == exclude_issue else "leftover_branch"
+                    decision["stop_issue"] = pick["number"]
+                    pick = None
+                counts.update({kind: len(view[kind]) for kind in ("skipped", "unassigned", "violations")})
+                decision["skipped"] = [next_item(row, ("number", "outcome", "reason")) for row in view["skipped"][:NEXT_DETAILS]]
+                decision["violations"] = [next_item(row, ("kind", "text")) for row in view["violations"][:NEXT_DETAILS]]
+            else:
+                counts.update(dict.fromkeys(("inbox", "untiered", "pr", "blocked", "question", "in_progress", "leftover_branch"), 0))
+                pick = next_tier_issue(project, result, milestone_title, exclude_issue, leftover, counts)
+    if pick:
+        decision["next"] = next_item(pick, ("number", "title", "url", "mode", "outcome", "reason"))
+    counts["errors"] = len(errors)
+    decision["counts"] = counts
+    decision["errors"] = [clip(error, 200) for error in sorted(errors)[:NEXT_DETAILS]]
+    return decision
 
 
 def intake_lines(intake) -> list:
@@ -1448,10 +1578,14 @@ def main(argv=None) -> int:
     issue_mode = parser.add_mutually_exclusive_group()
     issue_mode.add_argument("--no-issues", action="store_true", help="skip the issue list (faster; no issue flags or chain check)")
     issue_mode.add_argument("--picker", action="store_true", help="read all next-issue candidates, with a picker_ok completeness flag")
-    parser.add_argument("--milestone", help="override the milestone with --picker for one project; 'none' removes the filter")
+    issue_mode.add_argument("--next", action="store_true", help="print a compact next-issue decision as JSON for one project")
+    parser.add_argument("--milestone", help="override the milestone with --picker or --next for one project; 'none' removes the filter")
+    parser.add_argument("--exclude-issue", type=int, help="exclude the just-handled issue from --next")
     args = parser.parse_args(argv)
-    if args.milestone is not None and not args.picker:
-        parser.error("--milestone requires --picker")
+    if args.milestone is not None and not (args.picker or args.next):
+        parser.error("--milestone requires --picker or --next")
+    if args.exclude_issue is not None and (not args.next or args.exclude_issue < 1):
+        parser.error("--exclude-issue requires --next and a positive issue number")
 
     root = config_root()
     names = list(args.projects)
@@ -1474,6 +1608,12 @@ def main(argv=None) -> int:
 
     now = datetime.now(timezone.utc)
     lock_dir = os.environ.get("PROJECT_KIT_LOCK_DIR", "/tmp")
+    if args.next:
+        if len(projects) != 1:
+            parser.error("--next requires a single project")
+        result = collect_project(projects[0], now, lock_dir=lock_dir, picker=True, next_only=True, exclude_issue=args.exclude_issue)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(projects)) as pool:
         results = list(pool.map(lambda p: collect_project(p, now, not args.no_issues, lock_dir, args.picker), projects))
     items = needs_you(results)

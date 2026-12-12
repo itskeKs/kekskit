@@ -36,7 +36,8 @@ with Codex, on GitHub or GitLab.
   repositories that someone else merges do not use outcomes. See
   [workflow.md](playbook/workflow.md), "Working by outcomes".
 - **A chain that keeps going.** In Codex, the PR thread starts a fresh thread for the next eligible
-  issue after confirming the merge. Claude Code uses the configured handover timing.
+  issue after confirming the merge. A block or failure pauses the default Codex chain and leaves
+  the thread visible. Claude Code uses the configured handover timing.
 - **Repositories that someone else merges.** With `MERGE_BY=maintainer` in the project file, a
   session hands its pull request over to the maintainer instead of merging it, posts no comment on
   their issues or pull requests, and stops when the maintainer pushes to it.

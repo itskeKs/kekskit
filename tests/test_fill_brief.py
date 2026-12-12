@@ -100,6 +100,27 @@ class FillBriefTest(unittest.TestCase):
         text = re.sub(r"^(\w+)=TODO$", lambda m: f"{m.group(1)}={'34' if m.group(1) == 'INBOX_ISSUE' else 'value for ' + m.group(1)}", text, flags=re.M)
         self.config.write_text(text)
 
+    def test_codex_chain_overrides_the_shared_handoff_on_blocked_or_failed_exits(self):
+        codex = (ROOT / "playbook" / "skills" / "kit-codex" / "SKILL.md").read_text()
+        no_pr = codex.split("**No PR.**", 1)[1].split("**Next issue.**", 1)[0]
+        for requirement in ("succeeds", "evidence is posted", "issue is closed", "cleanup is",
+                            "failed integrated check", "skip step 11", "Leave the"):
+            self.assertIn(requirement, no_pr)
+        self.assertIn("override step 11 wherever the issue brief calls it", codex)
+        self.assertIn("--next --exclude-issue <current issue>", codex)
+        self.assertIn('`--handover "after PR"` retain the shared issue brief', codex)
+        issue = (BRIEFS / "issue-session.md").read_text()
+        self.assertIn("Then you hand over to the next unblocked issue (step 11)", issue)
+
+    def test_codex_checks_the_target_before_marking_its_draft_ready(self):
+        codex = (ROOT / "playbook" / "skills" / "kit-codex" / "SKILL.md").read_text()
+        issue_task = codex.split("**Issue task.**", 1)[1].split("**PR task.**", 1)[0]
+        verify = issue_task.index("head SHA before any draft change or handoff")
+        for command in ("gh pr ready <PR_NO> -R <REPO>", "glab mr update <PR_NO> --ready -R <REPO>"):
+            self.assertGreater(issue_task.index(command), verify)
+        self.assertIn("confirm the draft flag is clear", issue_task)
+        self.assertIn("Preserve\n     any draft requested by the owner or project", issue_task)
+
     def test_init_derives_host_and_templates_and_refuses_overwrite(self):
         out = self.run_script("init", str(self.repo)).stdout
         self.assertIn("wrote", out)

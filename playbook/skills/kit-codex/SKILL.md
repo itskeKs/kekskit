@@ -55,6 +55,10 @@ are not Codex tools. The mapping:
   returned project ID with `create_thread`. Do not choose a similarly named
   project or silently switch host. If the project or tool is unavailable, explain
   the missing prerequisite; do not launch a CLI substitute.
+- **Pick the next issue:** For `$kit next`, use the original command's compact
+  `kit-status.py --next` decision with `env -u USER python3`. Use its `next`
+  issue and mode directly. Check for active threads in the exact registered
+  project and apply the original running-chain rule before launching.
 - **Task arguments:** set `target` to
   `{type: "project", projectId: <returned ID>, environment: {type: "local"}}` and
   pass the prepared prompt below. Omit `model` and `thinking` unless the user
@@ -119,15 +123,20 @@ prompt in the same project.
    merges and posts no comments on issues or PRs.
 2. **Handoffs in the default issue chain (`MERGE_BY=session`):**
 
-   - **Issue task.** Use the issue brief through step 10. For the default chain,
-     open the PR/MR ready for review and verify the host's draft flag before
-     handoff. If this task created it as a draft by mistake, mark it ready
-     (`gh pr ready` on GitHub, `glab mr update --ready` on GitLab) and verify
-     the flag again. Preserve any draft requested by the owner or project and
-     report that the chain is paused. After opening and
-     verifying the PR, finish all branch edits and pushes, release any locks and
-     clean up task-owned processes. Leave the open PR's worktree under the
-     project's rules. If the user asked to stop at the PR, report that you
+   - **Issue task.** Use the issue brief through step 10. These handoff rules
+     override step 11 wherever the issue brief calls it. Open the PR/MR ready for
+     review. Read it back from the registered repository by number and verify
+     that it is open and matches this issue, source branch, target branch, and
+     head SHA before any draft change or handoff. Check the host's draft flag.
+     If this task created it as a draft by mistake, use `gh pr ready <PR_NO> -R <REPO>`
+     on GitHub or `glab mr update <PR_NO> --ready -R <REPO>` on GitLab. Use the same verified
+     number and registered repository as in the read, including the registered
+     host (use the full repository URL with `-R` on self-managed GitLab). Then read
+     it back from that repository and confirm the draft flag is clear. Preserve
+     any draft requested by the owner or project and report that the chain is
+     paused. Finish all branch edits and pushes before the final read. Release
+     any locks and clean up task-owned processes before handing off. Leave the
+     open PR's worktree under the project's rules. If the user asked to stop at the PR, report that you
      relinquished ownership and end.
      Otherwise start one fresh PR task using `fill-brief.py maintainer <project>
      <PR number>`. Pass only the registered project, issue and PR numbers, the
@@ -156,26 +165,30 @@ prompt in the same project.
      maintainer brief's "no successor" rule. If the PR exits unmerged, report
      the reason and the standalone `$kit pr N` recovery command for when the
      blocker clears. Once recovered and merged, `$kit next` resumes the chain.
-   - **No PR.** Follow the issue brief's `reconcile` and `check` paths when they
-     finish on main and do not open a PR. Post their evidence, then clean up
-     and select the next issue at their step 11 checkpoint. A blocked issue can
-     hand over only after its claim has been released as the brief prescribes.
-     If the task could not claim the issue, report the conflicting owner or
-     leftover and stop.
+   - **No PR.** Select the next issue only when a `reconcile` or `check` succeeds
+     on main, its evidence is posted, the issue is closed, and cleanup is
+     complete. For all other pre-PR or no-PR exits, including an unclaimed issue,
+     a block, a failed integrated check, or a failure to open a PR, skip step 11
+     and stop the chain. Follow the issue brief's applicable reporting, evidence
+     and claim-release steps. Report the reason and `$kit issue N` to retry the
+     issue once the blocker clears, with the project name when needed. Leave the
+     thread visible.
    - **Next issue.** Honor an explicit stop after the current issue. Use the same
-     project and picker as `$kit next`, including `outcomes.next` and its `mode`
-     for an Outcomes project. Exclude this task from the running-chain check and
-     exclude the issue it just handled, including after a no-PR check or a merge
-     that leaves the issue open. If `outcomes.next` picks that issue, report why
-     the picker did not advance and stop. Read the candidates with
-     `kit-status.py <project> --json --picker`. Pass `--milestone` with any specified
-     override as one literal argument. `none` means no milestone filter.
-     If the project's `picker_ok` is false, report its errors and stop.
-     Keep the eligibility and duplicate checks,
-     including active tasks, claims and open PRs. When there is no
-     eligible pick, report why and end. Otherwise start one fresh issue task with
-     `fill-brief.py issue <project> <next> --handover "after merge"` and the
-     applicable mode and milestone.
+     project and compact decision as `$kit next`: run
+     `kit-status.py <project> --next --exclude-issue <current issue>` with
+     `env -u USER python3`. Pass any `--milestone` override as one literal argument.
+     `none` removes the milestone filter. If `picker_ok` is false, report its
+     errors and stop. If `stop` is `current_issue`, the Outcomes picker still
+     selects the issue just handled. Report this and stop. If `stop` is
+     `leftover_branch`, report the orphaned branch for `stop_issue` and stop.
+     Leave these paused selections visible for recovery.
+     Honor the `running` guard and keep the eligibility and duplicate checks,
+     including active threads, claims and open PRs. Exclude only the current thread
+     from the active-thread check. When `next` is empty, report the reasons and
+     end. Otherwise start one fresh issue task with
+     `fill-brief.py issue <project> <next.number> --handover "after merge"` and
+     the returned `next.mode` and `--milestone` (use `--milestone none` for JSON
+     `null`).
 
    A standalone `$kit pr` keeps the original recovery brief and ends with its PR.
    To recover a just-opened PR in the default chain immediately, run `$kit pr N`
@@ -227,7 +240,9 @@ prompt in the same project.
    thread. Finish the assigned work, required checks and cleanup first. Confirm
    any required successor has a real thread ID in the intended project. An issue
    task can finish at its verified PR handoff; a chain PR task must verify the
-   merge on main and resolve the next-issue selection. A verified end of the
+   merge on main and resolve the next-issue selection. A successful no-PR
+   reconcile or check must post evidence, close the issue, clean up and resolve
+   the next-issue selection. A verified end of the
    chain with no eligible issue is a successful completion. For other roles,
    use the completion conditions of their brief. Leave blocked, failed or
    interrupted tasks, pending owner decisions and uncertain launches visible.

@@ -57,7 +57,8 @@ verbatim, never do the project work here.
 `--mode` says what the session does with the issue: build it (`implement`, the default), check
 whether the work is already there and close or cut the issue (`reconcile`), or run the parent's
 user check once its children are done (`check`). In an outcome project (the project's
-`kit-status.py --json` has `outcomes`), look the issue up in that view first. When it is listed as
+`kit-status.py --json` has `outcomes`), project that output locally to the entry for #N and
+any errors for its project. When it is listed as
 unassigned, or its skip reason is a hold, an open required issue, an integrated check waiting for its
 children or an incomplete ship-together partner, tell the owner that and start only on an explicit
 yes. Without `--mode`, take the issue's mode from the view.
@@ -82,35 +83,21 @@ maintainer instead of merging it and posts no comment on the issue or the PR.
 
 ## `/kit next`
 
-1. Run `python3 KIT/playbook/session-briefs/kit-status.py --json --picker` (plus `<project>` outside
-   a checkout). If the project's `picker_ok` is false, report its errors and stop.
-2. If a chain is already running (an issue in progress without PR, or an open PR whose newest
-   marker is neither "Not merged" nor "Merged"), say so with the number and stop: one chain per
-   project unless the user asks for a parallel one. With `MERGE_BY=maintainer` only an issue in
-   progress without PR is a running chain: our open PRs wait for the maintainer.
-3. Use the project's `issues` and their `flags`. Pick the first open issue that has no PR, is not blocked, has no open owner question and is
-   not in progress, by tier and order, not by issue number: ignore the issue with the project's
-   inbox label (`INBOX_LABEL`, default `inbox`) and every issue without a tier label
-   (`TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL`, defaults `tier:1`, `tier:2`, `tier:3`; read them
-   from the project file, the defaults apply where it does not name them); sort the rest by tier
-   (`tier:1` first), inside a tier by the position in the lists of `docs/roadmap.md` of the
-   checkout when the project file names a milestone (read only the roadmap lines that list that
-   milestone's issues; issues the roadmap does not list come after those), then by issue number.
-   Issues with the bundle label (`BUNDLE_LABEL`, default `bundle`) are ordinary work items. If none
-   qualifies, say what blocks the candidates (owner questions, PRs) and how many open issues have
-   no tier label (they are never picked), and stop. With `MERGE_BY=maintainer` the issue list is
-   already limited to issues assigned to the owner, or opened by the owner without an assignee;
-   never pick another person's issue, and the tier labels do not apply: the order is the roadmap
-   order of the milestone, else the issue number.
-   In a project whose JSON has `outcomes` (an `## Outcomes` section in `docs/roadmap.md`,
-   `MERGE_BY=session`), step 3 is replaced: the pick is `outcomes.next`, the first workable issue of
-   the first unfinished outcome (an issue of a partially merged ship-together group comes first).
-   Say its outcome and mode and, one line each for at most five, why earlier candidates were skipped
-   (`outcomes.skipped`). With no pick, say why (the skipped reasons, the number of unassigned issues,
-   the rule violations) and stop. `outcomes` is `null` when the view could not be computed (an
-   error line of the project says why): report that and stop; never fall back to the tier order.
-4. Continue as `/kit issue <N>` with the milestone from the project file; in an outcome project as
-   `/kit issue <N> --mode <mode>` with the mode of the pick.
+1. Run `python3 KIT/playbook/session-briefs/kit-status.py --next` (plus `<project>` outside
+   a checkout). Pass an explicit `--milestone` override as one literal argument. If `picker_ok`
+   is false, report the bounded `errors` and `counts.errors` and stop.
+2. If `running` names an issue claim without a PR or an active PR, say so with its number and
+   stop unless the user explicitly asks for a parallel chain. An open PR with a latest marker
+   of "Not merged" or "Merged" does not count as running. In maintainer mode, open PRs wait
+   for the maintainer.
+3. Use the single returned `next` issue and mode. For Outcomes, report its outcome and mode
+   and the reasons in `skipped`. If there is no pick, report why using `counts`, `stop`,
+   and any `skipped` or `violations` samples, then end. A stop of `leftover_branch` identifies
+   an issue with an orphaned claim branch in `stop_issue`.
+4. Continue as `/kit issue <N>` with the returned mode and pass the effective milestone to the
+   brief as `--milestone` (use `--milestone none` for JSON `null`). The pick
+   already includes its Outcomes eligibility, so skip the separate Outcomes lookup for a
+   manually chosen issue. Keep the claim and duplicate checks.
 
 ## `/kit pr <N>`
 
@@ -168,9 +155,11 @@ trigger and `/kit status` never suggests it. Refused with `MERGE_BY=maintainer`.
 
 Starts the orchestrator session for one outcome of a project that works by outcomes: it works the
 outcome's issues with one fresh subagent per task and merges them one after the other. It is a
-second way of working beside the chain of `/kit issue` and `/kit next`, which stays. Without `<id>`
-read `kit-status.py --json --picker`. If the project's `picker_ok` is false, report its errors and
-stop. Take the outcome of `outcomes.next`, else the first outcome that is not `passed`.
+second way of working beside the chain of `/kit issue` and `/kit next`, which stays. Without `<id>`,
+read `kit-status.py --json --picker` for the selected project. Project the output locally to
+`picker_ok`, at most five errors and their total count, `outcomes.next`, and the first outcome
+whose status differs from `passed`. If `picker_ok` is false, report its errors and stop. Take the
+outcome of `outcomes.next`, else that first unfinished outcome.
 
 1. Run `python3 KIT/playbook/session-briefs/fill-brief.py outcome <id> --out <scratchpad>/kit-brief.md`
    (outside a checkout: `outcome <project> <id>`). If it exits non-zero, show its one-line reason

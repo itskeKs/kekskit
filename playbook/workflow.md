@@ -80,8 +80,10 @@ selected issue. With `MERGE_BY=session` the default uses a fresh issue thread to
 and open the PR, then a fresh PR thread to own review, fixes, acceptance and merge. The issue
 thread finishes its writes before handing off. Only the PR thread starts the next eligible issue
 after the host confirms the merge and the merge commit is on the main branch. It uses the same
-picker as `$kit next`, also when there is no milestone. Reconcile and integrated-check issues
-that finish without a PR record their evidence and hand off from the issue thread. A stopped PR
+picker as `$kit next`, also when there is no milestone. Successful reconcile and integrated checks
+without a PR record their evidence, close the issue and finish cleanup before handing off from
+the issue thread. A block or failure before PR handoff stops the chain and the thread stays
+visible. A stopped PR
 can be recovered with standalone `$kit pr N`, then `$kit next` after the merge. The
 [Codex skill](skills/kit-codex/SKILL.md) specifies the handoff, launch checks and opt-in
 parallel path.

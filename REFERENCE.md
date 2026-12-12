@@ -349,12 +349,25 @@ as merged, as before; the owner removes a dropped issue's label and lines by han
 
 ### The pick
 
-`kit-status.py <project> --json --picker` is the input to next-issue selection. For tier and
-maintainer ordering it reads all pages of matching open issues and their comments. A single
-project can use `--milestone NAME` to override the registered milestone, or `--milestone none`
-to search without that filter. Outcome ordering ignores this filter. A false `picker_ok`
-means the candidate data is incomplete. Report the project's errors and pause selection.
-The ordinary status view remains a bounded overview.
+`kit-status.py <project> --next` returns a compact JSON decision for one project. Its `next` is
+the single candidate with its number and mode, or `null`. `running` identifies an issue claim
+without a PR or the first active PR for the chain guard. A false `picker_ok` means the data is
+incomplete. Report the `errors` sample and total count and pause selection. Diagnostic lists
+contain up to five entries each, with totals in `counts`.
+
+For tier and maintainer ordering, the picker reads all pages of matching open issues and their
+comments. Tier ordering skips the inbox and untiered issues, including when there is no milestone.
+Within a tier it uses the references in the registered checkout's milestone lists in
+`docs/roadmap.md` and then ascending issue number. Maintainer ordering uses the same roadmap or number order
+for the owner's issues regardless of tier. A single project can use `--milestone NAME` to override
+its filter, or `--milestone none` for issue-number order within a tier. Outcome ordering ignores
+the milestone filter. On a successor call, `--exclude-issue N` removes the current issue from tier
+or maintainer ordering. If the Outcomes picker still selects N, `next` is empty with
+`stop: "current_issue"`. If its pick has an orphaned claim branch, `stop` is `"leftover_branch"`.
+
+`--json --picker` still returns the complete candidate view for legacy handoffs that compare
+file scopes and for the outcome orchestrator. Read just the fields needed from it in bounded
+batches. The ordinary status view remains a bounded overview.
 
 `kit-status.py --json` carries, for a project with a section, an object `outcomes` with the list
 `outcomes` (per outcome its id, sentence, status, next issue, next action and its issues with mode,
@@ -420,6 +433,9 @@ project name outside its checkout. For `MERGE_BY=session`, the default is sequen
 thread opens the PR and hands off to a fresh PR thread, which owns independent review, fixes,
 acceptance and merge. After verifying the merge on main, it uses the `$kit next` picker and starts
 the next eligible issue in a fresh thread. This also works without a configured milestone.
+Successful no-PR reconcile and integrated-check tasks post evidence, close the issue and
+finish cleanup before selecting a successor. Blocks and failures stop the chain with the
+thread visible for recovery.
 
 A request to stop after the issue ends the chain there. `$kit pr N` remains standalone recovery
 once a PR has no active owner, and `$kit outcome` still starts an outcome orchestrator. Explicit
