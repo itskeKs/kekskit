@@ -10,9 +10,10 @@ with Codex, on GitHub or GitLab.
 
 - **Rules for the agents in your repo.** A working contract (`AGENTS.md`), design rules, a docs
   skeleton, issue and pull request templates, CI, a protected main branch.
-- **A fresh task for each issue.** In Claude Code the issue session works from claim to merge. By
-  default in Codex, an issue thread opens the PR or MR and a fresh PR thread owns review through
-  merge. An independent agent reviews the change. Findings inside scope are fixed in rounds.
+- **A fresh task for each issue.** In Claude Code and in Codex, an issue session takes the issue to
+  an open pull request or merge request and hands it to a fresh maintainer session, which owns
+  review through merge. An independent agent reviews the change. Findings inside scope are fixed in
+  rounds.
 - **Acceptance from the user's side.** Every issue says what a user does and sees afterwards. An
   agent that never sees the code tries exactly that before the merge. Per milestone, you accept.
 - **A backlog that does not flood.** What a review or an acceptance run finds outside the issue's
@@ -35,22 +36,26 @@ with Codex, on GitHub or GitLab.
   whole outcome. Without an Outcomes section in the roadmap, the chain by tier stays as it is, and
   repositories that someone else merges do not use outcomes. See
   [workflow.md](playbook/workflow.md), "Working by outcomes".
-- **A chain that keeps going.** In Codex, the PR thread starts a fresh thread for the next eligible
-  issue after confirming the merge. A block or failure pauses the default Codex chain and leaves
-  the thread visible. Claude Code uses the configured handover timing.
+- **A chain that keeps going.** After the merge, the maintainer session starts a fresh session for
+  the next eligible issue, so one issue is in progress at a time. A block or a pull request that
+  ends unmerged stays visible with its reason, and the chain goes on with the next workable issue.
+  `/kit next`, `/kit issue N` and `/kit pr N` each start it. The project file can instead start
+  the successor as soon as a pull request is open (`HANDOVER=after PR`, parallel) or not at all
+  (`none`).
 - **Repositories that someone else merges.** With `MERGE_BY=maintainer` in the project file, a
   session hands its pull request over to the maintainer instead of merging it, posts no comment on
   their issues or pull requests, and stops when the maintainer pushes to it.
 - **`/kit` in Claude Code, `$kit` in Codex.** `/kit status` shows what is running and what waits for
   you, how many issues were opened and closed in the last seven days, how full the inbox is and how
-  many issues are open per tier. Use `$kit issue N` in Codex to choose an issue or `$kit next` to
-  start the next eligible issue. `/kit bug <text>` turns
+  many issues are open per tier. `/kit next` starts the chain at the next eligible issue (by outcome
+  where the project has them, and `/kit next <outcome>` prefers one); `/kit issue N` and `/kit pr N`
+  start it at one issue or one pull request. `/kit bug <text>` turns
   a sentence into an issue and starts its session. `/kit triage` empties the inbox.
   `/kit consolidate` merges a grown tier 3 backlog, once and only after your yes. `/kit scripts`
   lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes
   of a backlog for your yes, and `/kit outcome <id>` starts the session that works one of them. The
   sessions themselves run as Claude Code sessions or as Codex threads. Successful Codex tasks
-  archive their own chats after any required handoff.
+  archive their own chats after any required hand-over.
 
 ## Findings, bundles and the inbox
 

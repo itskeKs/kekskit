@@ -82,9 +82,10 @@ links and also runs `make -s lint` when the Makefile defines a `lint` target.
    runs it on every {{HOST_PR_ABBR}}. A gate CI cannot run (for example a build that needs
    macOS) runs locally on the pushed commit, and the {{HOST_PR_ABBR}} body names that commit
    and the result. The session that owns the {{HOST_PR_ABBR}} merges it after a fresh review and on
-   green CI. In the default Codex chain that is the fresh PR task that receives the open
-   {{HOST_PR_ABBR}} from the issue task. A manual maintainer session can take over a {{HOST_PR_ABBR}}
-   no session owns. The implementers a session delegates to never push or merge.
+   green CI. In the default chain that is the fresh maintainer session that receives the open
+   {{HOST_PR_ABBR}} from the issue session, which never merges its own. A maintainer session that
+   the owner starts can take over a {{HOST_PR_ABBR}} no session owns. The implementers a session
+   delegates to never push or merge.
 
 ## Opening a {{HOST_PR}}
 

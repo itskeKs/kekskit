@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -226,6 +227,36 @@ class SmallParsersTest(unittest.TestCase):
         self.assertEqual(ks.issue_refs("t", "", "issue-9"), [9])
         self.assertEqual(ks.issue_refs("t", "", "codex/issue-33-eu-checkout"), [33])
         self.assertEqual(ks.issue_refs("t", "tissue-4 and a#5 and url/#6", "reissue-3"), [])
+        self.assertEqual(ks.issue_refs("feat: x (#12)", "Closes #34\nSee #12 and PR!5\nOut of scope: #20", "feat/x"), [12, 34])
+        self.assertEqual(ks.issue_refs("t", None, "feat/x"), [])
+
+    def test_issue_refs_count_the_branch_every_number_of_the_title_and_the_keywords_of_the_description(self):
+        refs = ks.issue_refs
+        self.assertEqual(refs("fix: cart (#12, #13)", "", "feat/x"), [12, 13])  # a title is short: every #N in it
+        self.assertEqual(refs("t", "", "feat/issue_21-cart"), [21])
+        self.assertEqual(refs("t", "", "issue/5"), [5])
+        for keyword in ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved", "ref", "refs", "references",
+                        "Closes", "FIXES", "Resolved", "References", "REFS"):
+            with self.subTest(keyword):
+                self.assertEqual(refs("t", f"{keyword} #7", "feat/x"), [7])
+                self.assertEqual(refs("t", f"Intro line\n\n{keyword}: #7\nand more", "feat/x"), [7])  # an optional colon
+
+    def test_a_list_after_a_keyword_counts_every_number_on_its_line(self):
+        refs = ks.issue_refs
+        self.assertEqual(refs("t", "Closes #12, #13 and #14", "b"), [12, 13, 14])
+        self.assertEqual(refs("t", "Fixes #12 #13", "b"), [12, 13])
+        self.assertEqual(refs("t", "Resolves: #12,#13, and #14.", "b"), [12, 13, 14])
+        self.assertEqual(refs("t", "refs #1 and #2 and #3", "b"), [1, 2, 3])
+        self.assertEqual(refs("t", "Closes #12, and the rest of #99", "b"), [12])  # the list ends at the first word that is no separator
+        self.assertEqual(refs("t", "Closes #12\n#13", "b"), [12])  # a list stays on its line
+        self.assertEqual(refs("t", "Closes #12abc and #13", "b"), [])  # not a number
+
+    def test_a_bare_number_in_the_description_is_prose_and_does_not_count(self):
+        for body in ("Out of scope: #20", "See #12 and PR!5", "Related to #20, #21", "Not closing #20 here", "prefix #5, disclose #6, href #7",
+                     "Closes owner/other#8", "Closes https://h/o/r/issues/9", "Follow-up in #30: closes nothing", "#14 is the reason",
+                     "Closed.\n\n#15", "Closes the gap (#16)"):
+            with self.subTest(body):
+                self.assertEqual(ks.issue_refs("t", body, "feat/x"), [])
 
 
 class ConfigTest(unittest.TestCase):
@@ -645,15 +676,356 @@ class OutcomeTextTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith("  #3") for line in lines), 5)
         self.assertNotIn("rule 5", "\n".join(lines))
 
-    def test_render_text_puts_the_block_after_the_issues_and_before_the_intake(self):
-        result = rendered(issues=[dict(issue(12), pr_numbers=[])],
+    def test_render_text_puts_the_block_before_the_issues_and_after_the_open_prs(self):
+        result = rendered(issues=[dict(issue(12), pr_numbers=[])], prs=[pr(5, "round", ci="green", marker_label="Round 1", draft=False, branch="b")],
                           intake={"days": 7, "created": 1, "closed": 0, "inbox": None, "bundles": 0, "tiers": None,
                                   "not_set_up": ["inbox", "tiers"]}, outcomes=self.view())
         out = ks.render_text([result], [])
-        self.assertLess(out.index("  Issues (1)"), out.index("  Outcomes (origin/main:docs/roadmap.md)\n"))
-        self.assertLess(out.index("  Outcomes ("), out.index("  Intake\n"))
+        self.assertLess(out.index("  PRs (1)"), out.index("  Outcomes (origin/main:docs/roadmap.md)\n"))
+        self.assertLess(out.index("  Outcomes ("), out.index("  Issues (1)"))
+        self.assertLess(out.index("  Issues (1)"), out.index("  Intake\n"))
         self.assertIn("    Next: #15 (checkout, implement)  issue 15\n", out)
         self.assertIn("    1. checkout [release-critical]  partially evidenced  #15 implement\n", out)
+
+
+# ---------------------------------------------------------------------------------------------
+# The compact decision of --next: the outcomes list and the preferred outcome
+# ---------------------------------------------------------------------------------------------
+
+TRIO = """## Outcomes
+
+### checkout: A customer pays for the cart by card. [release-critical]
+
+- #12 requires #11
+
+### wishlist: A customer saves an item.
+
+- #20 reconcile
+
+### gifts: A customer sends a gift card.
+
+- hold until the owner is back
+
+### profile: A customer edits the profile.
+
+### search: A customer finds an item.
+"""
+PROFILE_PASSED = [{"body": "Evidence for outcome profile: passed\n- Evidence: https://h/c/1\n- Observed: the profile shows the new name", "url": "u"}]
+TOGETHER = """## Outcomes
+
+### checkout: A customer pays.
+
+- ship together #12 #13
+
+### wishlist: A customer saves an item.
+"""
+
+
+def member(number, outcome, state="open", comments=None, **flags):
+    """An issue of an outcome as the outcome view gets it; `flags` (blocked=True, ...) change an open issue's flags."""
+    found = outcome_issue(number, state, labels=(f"outcome:{outcome}",), comments=comments)
+    if state == "open":
+        found["flags"] = {**QUIET, **flags}
+    return found
+
+
+def trio():
+    return [member(11, "checkout", "closed"), member(12, "checkout"), member(20, "wishlist"), member(25, "gifts"),
+            member(30, "profile", "closed", comments=PROFILE_PASSED), member(40, "search", blocked=True, note="Blocked: waiting for the index")]
+
+
+EXCLUDED = "excluded: the issue just handled (--exclude-issue)"  # why --next passes over the issue given with --exclude-issue
+
+
+def leftover_reason(number):
+    """Why --next passes over an issue that has a branch `issue-N` and no worktree."""
+    return f"leftover branch issue-{number} without a worktree"
+
+
+def skipped_of(decision):
+    return [(row["number"], row["outcome"], row["reason"]) for row in decision["skipped"]]
+
+
+class NextDecisionTest(unittest.TestCase):
+    def decide(self, issues, roadmap=TRIO, prefer=None, exclude=None, branches="", **extra):
+        """compact_next over an evaluated outcome view; `branches`: what `git for-each-ref` answers."""
+        project = ks.project_from_env({"REPO": "a/b", "HOST_CLI": "gh", "MAIN_BRANCH": "main"}, "demo")
+        result = rendered(outcomes=evaluated(issues, roadmap=roadmap), picker_ok=True, **extra)
+        with mock.patch.object(ks, "run_cmd", return_value=branches):
+            return ks.compact_next(project, result, None, exclude, prefer)
+
+    def test_the_outcomes_come_in_the_sections_order_with_state_counts_and_next_action(self):
+        decision = self.decide(trio())
+        self.assertEqual([(o["id"], o["status"], o["state"]) for o in decision["outcomes"]],
+                         [("checkout", "not started", "in_progress"), ("wishlist", "not started", "not_started"), ("gifts", "blocked", "held"),
+                          ("profile", "passed", "passed"), ("search", "blocked", "not_started")])
+        self.assertEqual(decision["counts"]["outcomes"], 5)
+        rows = {o["id"]: o for o in decision["outcomes"]}
+        self.assertEqual(rows["checkout"], {"id": "checkout", "sentence": "A customer pays for the cart by card.", "release_critical": True,
+                                            "status": "not started", "state": "in_progress", "open": 1, "closed": 1, "next": 12,
+                                            "next_action": "#12 implement"})  # in progress because #11 is closed, though the status is still "not started"
+        self.assertEqual((rows["wishlist"]["next"], rows["wishlist"]["next_action"], rows["wishlist"]["release_critical"]), (20, "#20 reconcile", False))
+        self.assertEqual((rows["gifts"]["next"], rows["gifts"]["next_action"], rows["gifts"]["open"]), (None, "held until the owner is back", 1))
+        self.assertEqual((rows["profile"]["open"], rows["profile"]["closed"], rows["profile"]["next_action"]), (0, 1, "none"))
+        self.assertEqual((rows["search"]["next"], rows["search"]["next_action"]), (None, "#40: blocked: waiting for the index"))  # blocked stays in the status
+
+    def test_an_open_pr_a_worktree_a_closed_issue_or_an_evidence_record_begin_an_outcome(self):
+        def states(issues=None, **extra):
+            return {o["id"]: o["state"] for o in self.decide(issues or trio(), **extra)["outcomes"]}
+
+        self.assertEqual(states()["wishlist"], "not_started")
+        self.assertEqual(states(prs=[pr(5, "round", refs=[99])])["wishlist"], "not_started")  # a PR that names no issue of the outcome
+        self.assertEqual(states(prs=[pr(5, "round", refs=[20])])["wishlist"], "in_progress")
+        self.assertEqual(states(worktrees=[worktree(20)])["wishlist"], "in_progress")
+        self.assertEqual(states(worktrees=[worktree(20, kind="review")])["wishlist"], "not_started")  # a review checkout is no claim
+        failed = "Evidence for outcome wishlist: failed\n- Blocker: none\n- Next action: none"
+        issues = [member(20, "wishlist", comments=[{"body": failed, "url": "u"}])]
+        self.assertEqual(self.decide(issues)["outcomes"][1]["state"], "in_progress")
+        self.assertEqual(self.decide(issues)["outcomes"][1]["status"], "failed")
+        self.assertEqual(states(prs=[pr(5, "round", refs=[25])])["gifts"], "held")  # a hold shows as held, begun or not
+
+    def test_a_parked_pr_is_no_running_chain_but_an_unmarked_open_pr_is(self):
+        parked = self.decide(trio(), prs=[pr(7, "none", refs=[], parked=True)])
+        self.assertIsNone(parked["running"])  # only the owner releases it: no chain is at work on it
+        self.assertEqual(parked["next"]["number"], 12)  # so the chain goes on past it
+        self.assertEqual(self.decide(trio(), prs=[pr(7, "none", refs=[])])["running"], {"kind": "pr", "number": 7})
+        both = self.decide(trio(), prs=[pr(6, "none", refs=[], parked=True), pr(7, "none", refs=[])])
+        self.assertEqual(both["running"], {"kind": "pr", "number": 7})  # the parked one is passed over, not the other
+        for kind in ("not_merged", "merged"):
+            self.assertIsNone(self.decide(trio(), prs=[pr(7, kind, refs=[])])["running"])  # the markers of an ended session
+        self.assertEqual(ks.running_chain(rendered(prs=[pr(7, "none", parked=True)], worktrees=[worktree(5)])), {"kind": "issue", "number": 5})  # a claim still counts
+
+    def test_a_preferred_outcome_with_a_workable_issue_gives_the_pick(self):
+        normal = self.decide(trio())
+        self.assertEqual((normal["next"]["number"], normal["next"]["outcome"], normal["preferred"]), (12, "checkout", None))
+        decision = self.decide(trio(), prefer="wishlist")
+        self.assertEqual(decision["preferred"], {"id": "wishlist", "known": True, "used": True, "reason": ""})
+        self.assertEqual(decision["next"], {"number": 20, "title": "issue 20", "url": "https://h/i/20", "mode": "reconcile", "outcome": "wishlist",
+                                            "reason": "first workable issue of the preferred outcome wishlist"})
+        self.assertEqual(set(decision["next"]), set(normal["next"]))  # the keys of the normal pick
+        self.assertNotIn("stop", decision)
+        self.assertNotIn("stop_issue", decision)
+        again = self.decide(trio(), prefer="checkout")  # the outcome that is next anyway
+        self.assertEqual((again["preferred"]["used"], again["next"]["number"]), (True, 12))
+
+    def test_an_outcome_that_cannot_be_used_leaves_the_normal_pick_and_says_why(self):
+        normal = self.decide(trio())["next"]
+        for outcome_id, reason in (("nope", "no outcome nope in the Outcomes section"), ("profile", "the outcome has passed"),
+                                   ("gifts", "the outcome is on hold until the owner is back"),
+                                   ("search", "nothing workable: #40: blocked: waiting for the index")):
+            with self.subTest(outcome_id):
+                decision = self.decide(trio(), prefer=outcome_id)
+                self.assertEqual(decision["preferred"], {"id": outcome_id, "known": outcome_id != "nope", "used": False, "reason": reason})
+                self.assertEqual(decision["next"], normal)
+        word = self.decide(trio(), TRIO.replace("- hold until the owner is back", "- hold"), prefer="gifts")  # a hold without a condition
+        self.assertEqual(word["preferred"]["reason"], "the outcome is on hold until the owner's word")
+
+    def test_a_leftover_branch_and_the_excluded_issue_are_passed_over_for_a_preferred_pick_too(self):
+        # #20 is the preferred outcome's only workable issue: it is passed over, the preference cannot be used, the normal pick stands
+        excluded = self.decide(trio(), prefer="wishlist", exclude=20)
+        self.assertEqual((excluded["next"]["number"], excluded["next"]["outcome"]), (12, "checkout"))
+        self.assertEqual(excluded["preferred"], {"id": "wishlist", "known": True, "used": False, "reason": "nothing workable: #20: " + EXCLUDED})
+        self.assertEqual(skipped_of(excluded), [(20, "wishlist", EXCLUDED)])
+        leftover = self.decide(trio(), prefer="wishlist", branches="issue-20\nissue-3\nfeature/x")
+        self.assertEqual((leftover["next"]["number"], leftover["preferred"]["used"]), (12, False))
+        self.assertEqual(leftover["preferred"]["reason"], "nothing workable: #20: " + leftover_reason(20))
+        self.assertEqual(skipped_of(leftover), [(20, "wishlist", leftover_reason(20))])
+        self.assertEqual(leftover["counts"]["leftover_branches"], 1)
+        for decision in (excluded, leftover):
+            self.assertNotIn("stop", decision)
+            self.assertNotIn("stop_issue", decision)
+        # a second workable issue in the preferred outcome: the pick goes on to it and names the one it passed over
+        two = trio() + [member(21, "wishlist")]
+        goes_on = self.decide(two, prefer="wishlist", branches="issue-20")
+        self.assertEqual((goes_on["preferred"], goes_on["next"]["number"], goes_on["next"]["reason"]),
+                         ({"id": "wishlist", "known": True, "used": True, "reason": ""}, 21, "first workable issue of the preferred outcome wishlist"))
+        self.assertEqual(skipped_of(goes_on), [(20, "wishlist", leftover_reason(20))])
+        goes_on = self.decide(two, prefer="wishlist", exclude=20)
+        self.assertEqual((goes_on["next"]["number"], skipped_of(goes_on)), (21, [(20, "wishlist", EXCLUDED)]))
+        # neither the excluded nor the leftover issue is the pick: the normal pick of the preferred outcome stands, the excluded one is named
+        elsewhere = self.decide(trio(), prefer="wishlist", exclude=12, branches="issue-12")
+        self.assertEqual((elsewhere["next"]["number"], elsewhere["preferred"]["used"]), (20, True))
+        self.assertEqual(skipped_of(elsewhere), [(12, "checkout", EXCLUDED)])  # the excluded issue is also a leftover: it counts once
+        # the preference fails (an outcome on hold), the normal pick passes over the issue just handled
+        fallback = self.decide(trio(), prefer="gifts", exclude=12)
+        self.assertEqual((fallback["preferred"]["used"], fallback["next"]["number"]), (False, 20))
+        self.assertEqual(skipped_of(fallback), [(12, "checkout", EXCLUDED)])
+
+    def test_the_pick_passes_over_a_leftover_branch_like_a_blocked_issue_and_goes_on(self):
+        decision = self.decide(trio(), branches="issue-12\nissue-3\nfeature/x")  # #12 would be the pick
+        self.assertTrue(decision["picker_ok"])
+        self.assertEqual((decision["next"]["number"], decision["next"]["outcome"], decision["next"]["reason"]),
+                         (20, "wishlist", "first workable issue of outcome wishlist"))
+        self.assertEqual(skipped_of(decision), [(12, "checkout", leftover_reason(12))])
+        self.assertEqual((decision["counts"]["skipped"], decision["counts"]["leftover_branches"]), (1, 1))
+        self.assertNotIn("stop", decision)
+        self.assertNotIn("stop_issue", decision)
+        behind = self.decide(trio(), branches="issue-20")  # a leftover branch behind the pick is no skip
+        self.assertEqual((behind["next"]["number"], skipped_of(behind), behind["counts"]["leftover_branches"]), (12, [], 1))
+
+    def test_the_pick_passes_over_the_issue_just_handled_and_names_it(self):
+        decision = self.decide(trio(), exclude=12)
+        self.assertEqual(decision["next"]["number"], 20)
+        self.assertEqual(skipped_of(decision), [(12, "checkout", EXCLUDED)])
+        self.assertEqual((decision["counts"]["skipped"], decision["counts"]["leftover_branches"]), (1, 0))
+        both = self.decide(trio(), exclude=12, branches="issue-12")  # the exclusion is the reason that is named, the branch is still counted
+        self.assertEqual((both["next"]["number"], skipped_of(both), both["counts"]["leftover_branches"]), (20, [(12, "checkout", EXCLUDED)], 1))
+        self.assertEqual(self.decide(trio(), exclude=99)["next"]["number"], 12)  # an issue that is no candidate changes nothing
+
+    def test_with_nothing_workable_left_there_is_no_pick_and_the_reasons_are_named(self):
+        decision = self.decide(trio(), exclude=12, branches="issue-20")
+        self.assertTrue(decision["picker_ok"])
+        self.assertIsNone(decision["next"])
+        self.assertEqual(skipped_of(decision), [(12, "checkout", EXCLUDED), (20, "wishlist", leftover_reason(20)),
+                                                (None, "gifts", "outcome held until the owner is back"),
+                                                (40, "search", "blocked: waiting for the index")])
+        self.assertEqual(decision["counts"]["skipped"], 4)
+        self.assertNotIn("stop", decision)
+
+    def test_a_ship_together_pick_that_is_passed_over_is_named_and_the_pick_goes_on(self):
+        issues = [member(12, "checkout", "closed"), member(13, "checkout"), member(20, "wishlist")]
+        decision = self.decide(issues, TOGETHER, branches="issue-13")  # #13 finishes the group and has a leftover branch
+        self.assertEqual(decision["next"]["number"], 20)
+        self.assertEqual(skipped_of(decision), [(13, "checkout", leftover_reason(13))])
+        self.assertEqual(self.decide(issues, TOGETHER, exclude=13)["next"]["number"], 20)
+
+    def test_leftover_branches_are_counted_among_the_open_issues_of_the_outcomes(self):
+        branches = "issue-12\nissue-20\nissue-11\nissue-25\nissue-999\nissue-12x\nfeature/issue-40\nmain"  # 11 is closed, 999 is no issue
+        self.assertEqual(self.decide(trio(), branches=branches)["counts"]["leftover_branches"], 3)
+        claimed = self.decide(trio(), branches=branches, worktrees=[worktree(20)])  # a branch with a worktree is a claim
+        self.assertEqual(claimed["counts"]["leftover_branches"], 2)
+        self.assertEqual(self.decide(trio())["counts"]["leftover_branches"], 0)
+
+    def test_the_outcome_states_of_all_outcomes_are_counted_not_only_the_listed_ones(self):
+        self.assertEqual(self.decide(trio())["counts"]["outcome_states"], {"passed": 1, "held": 1, "in_progress": 1, "not_started": 2})
+        total = ks.NEXT_OUTCOMES + 1
+        roadmap = "## Outcomes\n\n" + "".join(f"### o{n:02d}: Sentence {n}.\n\n" for n in range(1, total + 1))
+        done = "Evidence for outcome o{:02d}: passed\n- Evidence: https://h/c/1\n- Observed: it works"
+        issues = [member(n, f"o{n:02d}", "closed", comments=[{"body": done.format(n), "url": "u"}]) for n in range(1, total)]
+        decision = self.decide(issues + [member(total, f"o{total:02d}")], roadmap)  # only the last outcome is unfinished
+        self.assertEqual(len(decision["outcomes"]), ks.NEXT_OUTCOMES)
+        self.assertEqual({o["state"] for o in decision["outcomes"]}, {"passed"})  # the listed rows say "every outcome has passed" ...
+        self.assertEqual(decision["counts"]["outcome_states"], {"passed": total - 1, "held": 0, "in_progress": 0, "not_started": 1})  # ... the counts do not
+        self.assertEqual(decision["next"]["number"], total)
+        self.assertEqual(self.decide(issues, roadmap.rsplit("### ", 1)[0])["counts"]["outcome_states"],
+                         {"passed": total - 1, "held": 0, "in_progress": 0, "not_started": 0})
+
+    def test_preferred_says_whether_the_id_is_in_the_outcomes_section(self):
+        for outcome_id, known in (("wishlist", True), ("profile", True), ("gifts", True), ("search", True), ("nope", False)):
+            with self.subTest(outcome_id):
+                preferred = self.decide(trio(), prefer=outcome_id)["preferred"]
+                self.assertIs(preferred["known"], known)
+        self.assertIsNone(self.decide(trio())["preferred"])
+
+    def test_an_over_long_preferred_id_is_clipped_and_the_decision_stays_small(self):
+        decision = self.decide(trio(), prefer="x" * 30000)
+        self.assertEqual((decision["preferred"]["known"], decision["preferred"]["used"]), (False, False))
+        self.assertEqual((len(decision["preferred"]["id"]), len(decision["preferred"]["reason"])), (ks.NEXT_TEXT, ks.NEXT_TEXT))
+        self.assertTrue(decision["preferred"]["id"].startswith("xxx"))
+        self.assertLess(len(json.dumps(decision)), 4000)
+        known = self.decide(trio(), prefer="wishlist")
+        self.assertEqual(known["preferred"]["id"], "wishlist")  # a real id is not changed
+
+    def test_an_outcome_that_a_pr_description_only_mentions_is_not_started(self):
+        def states(body, title="docs: tidy"):
+            prs = [pr(5, "round", refs=ks.issue_refs(title, body, "docs/tidy"))]
+            return {o["id"]: o["state"] for o in self.decide(trio(), prs=prs)["outcomes"]}
+
+        self.assertEqual(states("Out of scope: #20")["wishlist"], "not_started")
+        self.assertEqual(states("Closes #20")["wishlist"], "in_progress")
+        self.assertEqual(states("", "feat: wishlist (#20)")["wishlist"], "in_progress")
+
+    def test_a_partly_merged_ship_together_group_comes_before_a_preference(self):
+        issues = [member(12, "checkout", "closed"), member(13, "checkout"), member(20, "wishlist")]
+        normal = self.decide(issues, TOGETHER)["next"]
+        self.assertEqual((normal["number"], normal["reason"]), (13, "finishes ship-together group #12 #13"))
+        away = self.decide(issues, TOGETHER, prefer="wishlist")
+        self.assertEqual(away["next"], normal)
+        self.assertEqual(away["preferred"], {"id": "wishlist", "known": True, "used": False,
+                                             "reason": "#13 finishes ship-together group #12 #13, which comes first"})
+        own = self.decide(issues, TOGETHER, prefer="checkout")  # the group is the preferred outcome's own
+        self.assertEqual((own["preferred"], own["next"]), ({"id": "checkout", "known": True, "used": True, "reason": ""}, normal))
+
+    def test_the_skip_rules_of_the_outcome_view_hold_for_a_preferred_outcome(self):
+        issues = [member(12, "checkout"), member(13, "checkout", blocked=True, note="Blocked: waiting for a key"), member(20, "wishlist")]
+        decision = self.decide(issues, TOGETHER, prefer="checkout")  # #12 ships with #13, which is blocked: neither can be picked
+        self.assertEqual((decision["preferred"]["used"], decision["next"]["number"]), (False, 20))
+        self.assertTrue(decision["preferred"]["reason"].startswith("nothing workable: #12: ship together with #13, which is blocked"))
+        required = [member(11, "checkout"), member(12, "checkout"), member(20, "wishlist")]
+        picked = self.decide(required, TRIO, prefer="checkout")  # #12 requires #11 (open): the first workable issue is #11
+        self.assertEqual((picked["preferred"]["used"], picked["next"]["number"]), (True, 11))
+
+    def test_the_list_is_capped_clipped_and_counted(self):
+        total = ks.NEXT_OUTCOMES + 7
+        roadmap = "## Outcomes\n\n" + "".join(f"### o{n:02d}: {'A very long sentence. ' * 40}\n\n" for n in range(1, total + 1))
+        issues = [member(n, f"o{n:02d}") for n in range(1, total + 1)]
+        decision = self.decide(issues, roadmap)
+        self.assertEqual(len(decision["outcomes"]), ks.NEXT_OUTCOMES)
+        self.assertEqual(decision["counts"]["outcomes"], total)
+        self.assertEqual((decision["outcomes"][0]["id"], decision["outcomes"][-1]["id"]), ("o01", f"o{ks.NEXT_OUTCOMES:02d}"))
+        self.assertTrue(all(len(o["sentence"]) <= ks.NEXT_TEXT and len(o["next_action"]) <= ks.NEXT_TEXT for o in decision["outcomes"]))
+        self.assertLess(len(json.dumps(decision)), 12000)
+        last = self.decide(issues, roadmap, prefer=f"o{total:02d}")  # an outcome past the cap can still be preferred
+        self.assertEqual((last["preferred"]["used"], last["next"]["number"]), (True, total))
+
+    def test_a_preferred_reason_is_clipped(self):
+        issues = [member(20, "wishlist", blocked=True, note="Blocked: " + "very long reason " * 40)]
+        decision = self.decide(issues, TRIO, prefer="wishlist")
+        self.assertFalse(decision["preferred"]["used"])
+        self.assertLessEqual(len(decision["preferred"]["reason"]), ks.NEXT_TEXT)
+
+    def test_a_project_that_does_not_work_by_outcomes_has_neither_list_nor_preference(self):
+        for merge_by in ("session", "maintainer"):
+            with self.subTest(merge_by=merge_by):
+                project = ks.project_from_env({"REPO": "a/b", "HOST_CLI": "gh", "MAIN_BRANCH": "main", "MERGE_BY": merge_by}, "demo")
+                result = rendered(picker_ok=True, merge_by=merge_by, issues=[dict(issue(3, labels=["tier:1"]), pr_numbers=[])])
+                with mock.patch.object(ks, "run_cmd", return_value=""):
+                    decision = ks.compact_next(project, result, None, None, "checkout")
+                self.assertEqual((decision["order"], decision["next"]["number"]), ("tier" if merge_by == "session" else "maintainer", 3))
+                self.assertEqual((decision["preferred"], decision["outcomes"]), (None, None))
+                self.assertNotIn("outcomes", decision["counts"])
+                self.assertNotIn("outcome_states", decision["counts"])
+                self.assertNotIn("stop", decision)
+                self.assertEqual(decision["counts"]["leftover_branches"], 0)
+
+    def test_the_tier_pick_passes_over_a_leftover_branch_and_counts_it(self):
+        project = ks.project_from_env({"REPO": "a/b", "HOST_CLI": "gh", "MAIN_BRANCH": "main"}, "demo")
+        result = rendered(picker_ok=True, issues=[dict(issue(3, labels=["tier:1"]), pr_numbers=[]), dict(issue(4, labels=["tier:2"]), pr_numbers=[])])
+        with mock.patch.object(ks, "run_cmd", return_value="issue-3\nissue-77\nfeature/x"):  # 77 is no candidate
+            decision = ks.compact_next(project, result, None, None)
+        self.assertEqual((decision["next"]["number"], decision["counts"]["leftover_branch"], decision["counts"]["leftover_branches"]), (4, 1, 1))
+        self.assertNotIn("stop", decision)
+        with mock.patch.object(ks, "run_cmd", return_value="issue-3"):
+            decision = ks.compact_next(project, result, None, 4)  # the other candidate is the issue just handled
+        self.assertEqual((decision["next"], decision["counts"]["leftover_branches"]), (None, 1))
+
+    def test_without_an_outcome_view_the_preference_is_reported_as_unused(self):
+        project = ks.project_from_env({"REPO": "a/b", "HOST_CLI": "gh", "MAIN_BRANCH": "main"}, "demo")
+        result = rendered(outcomes=None, picker_ok=False, errors=["outcome issue list: gh: boom"])
+        unused = {"id": "wishlist", "known": True, "used": False, "reason": "the outcome view is not available (see errors)"}  # not known to be wrong
+        with mock.patch.object(ks, "run_cmd", return_value=""):
+            decision = ks.compact_next(project, result, None, None, "wishlist")
+            self.assertEqual((decision["order"], decision["picker_ok"], decision["next"], decision["outcomes"], decision["preferred"]),
+                             ("outcomes", False, None, None, unused))
+            self.assertIsNone(ks.compact_next(project, result, None, None)["preferred"])
+        failing = rendered(outcomes=evaluated(trio()), picker_ok=True)  # the issue branches cannot be listed
+        with mock.patch.object(ks, "run_cmd", side_effect=ks.ToolError("git: boom")):
+            decision = ks.compact_next(project, failing, None, None, "wishlist")
+        self.assertEqual((decision["picker_ok"], decision["next"], decision["outcomes"], decision["preferred"], decision["counts"]["errors"]),
+                         (False, None, None, unused, 1))
+
+
+class OutcomeOptionTest(unittest.TestCase):
+    def test_outcome_needs_next_and_an_id(self):
+        with tempfile.TemporaryDirectory() as config:
+            env = {**os.environ, "PROJECT_KIT_CONFIG": config}
+            for args in (("--outcome", "checkout"), ("--json", "--outcome", "checkout"), ("--picker", "--outcome", "checkout"),
+                         ("--next", "--outcome", ""), ("--next", "--outcome", "  ")):
+                with self.subTest(args=args):
+                    proc = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn("--outcome requires --next", proc.stderr)
+                    self.assertEqual(proc.stdout, "")
 
 
 class FakeOutcomeHost:
@@ -903,8 +1275,10 @@ DATA = {{
   "acme/empty": {{"pr": [], "issue": [
       {{"number": 1, "title": "next in line", "labels": [], "url": "https://gh/issues/1", "comments": []}}]}},
   "acme/shop": {{
-    "pr": [{{"number": 50, "title": "feat: wishlist page (#20)", "headRefName": "feat/wishlist", "isDraft": False, "labels": [],
-             "url": "https://gh/pull/50", "body": "", "statusCheckRollup": [ok], "comments": []}}] if os.environ.get("FAKE_SHOP_PR") else [],
+    "pr": [{{"number": 50, "title": "docs: tidy" if os.environ.get("FAKE_SHOP_PR_BODY") else "feat: wishlist page (#20)",
+             "headRefName": "feat/wishlist", "isDraft": False, "labels": [],
+             "url": "https://gh/pull/50", "body": os.environ.get("FAKE_SHOP_PR_BODY", ""), "statusCheckRollup": [ok], "comments": []}}]
+           if os.environ.get("FAKE_SHOP_PR") or os.environ.get("FAKE_SHOP_PR_BODY") else [],
     "issue": [
       {{"number": 10, "title": "Receipt page", "state": "OPEN", "labels": [{{"name": "outcome:checkout"}}, {{"name": "tier:1"}}],
         "url": "https://gh/issues/10", "comments": [comment("Questions before implementation. Which currency is shown?", 20)]}},
@@ -1276,6 +1650,7 @@ class EndToEndTest(unittest.TestCase):
                     "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_CALL_LOG": str(self.call_log)}
         self.env.pop("FAKE_FAIL", None)
         self.env.pop("FAKE_SHOP_PR", None)
+        self.env.pop("FAKE_SHOP_PR_BODY", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1441,6 +1816,8 @@ class EndToEndTest(unittest.TestCase):
         result = json.loads(self.run_script("empty", "--next", "--milestone", "none").stdout)
         self.assertEqual(result["next"]["number"], 101)
         self.assertEqual(result["counts"]["leftover_branch"], 1)
+        self.assertEqual(result["counts"]["leftover_branches"], 1)
+        self.assertNotIn("stop", result)
         self.assertEqual(result["running"], {"kind": "issue", "number": 7})
 
     def test_next_preserves_gitlab_milestone_running_guard_and_eligibility(self):
@@ -1465,18 +1842,109 @@ class EndToEndTest(unittest.TestCase):
                 self.assertTrue(result["picker_ok"], result["errors"])
                 self.assertIsNone(result["running"])
                 self.assertEqual(result["next"]["number"], expected)
+                self.assertEqual((result["order"], result["preferred"], result["outcomes"]), ("maintainer", None, None))
 
-    def test_next_projects_outcomes_and_stops_if_the_picker_returns_the_current_issue(self):
+    def test_next_projects_outcomes_and_passes_over_the_current_issue(self):
         args = ("glo", "--next", "--milestone", "Unrelated")
         result = json.loads(self.run_script(*args).stdout)
         self.assertTrue(result["picker_ok"], result["errors"])
         self.assertEqual((result["next"]["number"], result["next"]["outcome"], result["next"]["mode"]),
                          (3, "ship", "reconcile"))
         self.assertEqual(result["counts"]["unassigned"], 1)
-        self.assertNotIn("outcomes", result)
+        self.assertEqual((result["preferred"], [o["id"] for o in result["outcomes"]], result["counts"]["outcomes"]), (None, ["ship"], 1))
         result = json.loads(self.run_script(*args, "--exclude-issue", "3").stdout)
-        self.assertIsNone(result["next"])
-        self.assertEqual(result["stop"], "current_issue")
+        self.assertTrue(result["picker_ok"], result["errors"])
+        self.assertIsNone(result["next"])  # #2 is blocked, #3 was just handled: nothing workable is left
+        self.assertNotIn("stop", result)
+        self.assertNotIn("stop_issue", result)
+        self.assertEqual(skipped_of(result), [(2, "ship", "blocked: spec is wrong"), (3, "ship", EXCLUDED)])
+        self.assertEqual((result["counts"]["skipped"], result["counts"]["leftover_branches"]), (2, 0))
+
+    def next_decision(self, *args, env=None):
+        proc = self.run_script("shop", "--next", *args, env=env)
+        self.assertLess(len(proc.stdout), 4000)
+        return json.loads(proc.stdout)
+
+    def test_next_lists_the_outcomes_of_an_outcome_project_and_prefers_one(self):
+        normal = self.next_decision()
+        self.assertTrue(normal["picker_ok"], normal["errors"])
+        self.assertEqual((normal["order"], normal["preferred"], normal["counts"]["outcomes"]), ("outcomes", None, 3))
+        self.assertEqual((normal["next"]["number"], normal["next"]["outcome"]), (13, "checkout"))
+        self.assertEqual([(o["id"], o["status"], o["state"], o["open"], o["closed"], o["next"], o["next_action"]) for o in normal["outcomes"]],
+                         [("checkout", "partially evidenced", "in_progress", 3, 1, 13, "#13 implement"),  # #17 was closed as not planned: no issue of it
+                          ("wishlist", "not started", "not_started", 2, 0, 20, "#20 implement"),
+                          ("tracking", "passed", "passed", 0, 1, None, "none")])
+        self.assertEqual([o["release_critical"] for o in normal["outcomes"]], [True, False, False])
+        preferred = self.next_decision("--outcome", "wishlist")
+        self.assertEqual(preferred["preferred"], {"id": "wishlist", "known": True, "used": True, "reason": ""})
+        self.assertEqual((preferred["next"]["number"], preferred["next"]["outcome"], preferred["next"]["mode"], preferred["next"]["url"]),
+                         (20, "wishlist", "implement", "https://gh/issues/20"))
+        self.assertEqual(set(preferred["next"]), set(normal["next"]))
+        self.assertEqual(preferred["outcomes"], normal["outcomes"])
+        passed = self.next_decision("--outcome", "tracking")
+        self.assertEqual((passed["preferred"], passed["next"]["number"]),
+                         ({"id": "tracking", "known": True, "used": False, "reason": "the outcome has passed"}, 13))
+        unknown = self.next_decision("--outcome", "nothing")
+        self.assertEqual((unknown["preferred"]["known"], unknown["preferred"]["reason"]), (False, "no outcome nothing in the Outcomes section"))
+        self.assertEqual(normal["counts"]["outcome_states"], {"passed": 1, "held": 0, "in_progress": 1, "not_started": 1})
+        self.assertEqual(normal["counts"]["leftover_branches"], 0)
+        # #20 is the only workable issue of the preferred outcome (#21 is held): excluded or leftover, it is passed over and named
+        excluded = self.next_decision("--outcome", "wishlist", "--exclude-issue", "20")
+        self.assertEqual((excluded["preferred"]["used"], excluded["preferred"]["reason"], excluded["next"]["number"]),
+                         (False, "nothing workable: #20: " + EXCLUDED, 13))
+        self.assertEqual(skipped_of(excluded), [(10, "checkout", "open owner question"), (12, "checkout", "requires #13 (open)"), (20, "wishlist", EXCLUDED)])
+        git("branch", "issue-20", cwd=self.shop)
+        leftover = self.next_decision("--outcome", "wishlist")
+        self.assertEqual((leftover["preferred"]["used"], leftover["preferred"]["reason"], leftover["next"]["number"]),
+                         (False, "nothing workable: #20: " + leftover_reason(20), 13))
+        self.assertEqual(skipped_of(leftover)[-1], (20, "wishlist", leftover_reason(20)))
+        self.assertEqual(leftover["counts"]["leftover_branches"], 1)
+        for decision in (excluded, leftover):
+            self.assertNotIn("stop", decision)
+            self.assertNotIn("stop_issue", decision)
+
+    def test_next_passes_over_a_leftover_branch_in_the_outcomes_order(self):
+        git("branch", "issue-13", cwd=self.shop)  # #13 would be the pick
+        result = self.next_decision()
+        self.assertTrue(result["picker_ok"], result["errors"])
+        self.assertEqual((result["next"]["number"], result["next"]["outcome"], result["next"]["reason"]),
+                         (20, "wishlist", "first workable issue of outcome wishlist"))
+        self.assertEqual(skipped_of(result), [(10, "checkout", "open owner question"), (12, "checkout", "requires #13 (open)"),
+                                              (13, "checkout", leftover_reason(13))])
+        self.assertEqual((result["counts"]["leftover_branches"], result["counts"]["skipped"]), (1, 3))
+        self.assertNotIn("stop", result)
+        self.assertEqual(self.next_decision("--exclude-issue", "13")["next"]["number"], 20)  # the same for the issue just handled
+
+    def test_next_bounds_an_over_long_outcome_id_and_reports_it_as_unknown(self):
+        result = self.next_decision("--outcome", "x" * 30000)  # next_decision asserts the size of the output
+        self.assertEqual((result["preferred"]["known"], result["preferred"]["used"]), (False, False))
+        self.assertEqual((len(result["preferred"]["id"]), len(result["preferred"]["reason"])), (ks.NEXT_TEXT, ks.NEXT_TEXT))
+        self.assertEqual(result["next"]["number"], 13)
+
+    def test_next_does_not_begin_an_outcome_for_a_pr_that_only_mentions_its_issue(self):
+        mention = self.next_decision("--outcome", "wishlist", env={**self.env, "FAKE_SHOP_PR_BODY": "Out of scope for this change: #20 and #21."})
+        self.assertEqual(mention["running"], {"kind": "pr", "number": 50})  # the PR is an active one, it names no issue
+        self.assertEqual({o["id"]: o["state"] for o in mention["outcomes"]}, {"checkout": "in_progress", "wishlist": "not_started", "tracking": "passed"})
+        self.assertEqual(mention["counts"]["outcome_states"], {"passed": 1, "held": 0, "in_progress": 1, "not_started": 1})
+        self.assertEqual((mention["preferred"], mention["next"]["number"]), ({"id": "wishlist", "known": True, "used": True, "reason": ""}, 20))
+        closing = self.next_decision("--outcome", "wishlist", env={**self.env, "FAKE_SHOP_PR_BODY": "Closes #20"})
+        self.assertEqual({o["id"]: o["state"] for o in closing["outcomes"]}["wishlist"], "in_progress")
+        self.assertEqual((closing["preferred"]["used"], closing["preferred"]["reason"], closing["next"]["number"]),
+                         (False, "nothing workable: #20: has PR #50", 13))
+
+    def test_next_with_an_open_pr_shows_the_outcome_begun_and_a_preference_that_cannot_be_used(self):
+        decision = self.next_decision("--outcome", "wishlist", env={**self.env, "FAKE_SHOP_PR": "1"})  # PR 50 names #20
+        self.assertEqual(decision["running"], {"kind": "pr", "number": 50})
+        self.assertEqual({o["id"]: o["state"] for o in decision["outcomes"]}, {"checkout": "in_progress", "wishlist": "in_progress", "tracking": "passed"})
+        self.assertEqual(decision["preferred"], {"id": "wishlist", "known": True, "used": False, "reason": "nothing workable: #20: has PR #50"})
+        self.assertEqual(decision["next"]["number"], 13)
+
+    def test_next_of_a_project_without_outcomes_ignores_a_preference(self):
+        decision = json.loads(self.run_script("empty", "--next", "--milestone", "none", "--outcome", "checkout").stdout)
+        self.assertTrue(decision["picker_ok"], decision["errors"])
+        self.assertEqual((decision["order"], decision["preferred"], decision["outcomes"]), ("tier", None, None))
+        self.assertEqual(decision["next"]["number"], 2)
+        self.run_script("shop", "--json", "--outcome", "wishlist", expect=2)
 
     def test_next_stops_with_bounded_diagnostics_when_candidate_data_is_incomplete(self):
         proc = self.run_script("gitlab", "--next", "--milestone", "Large & ready",
@@ -1698,9 +2166,9 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(doc["projects"][0]["errors"], [])
         self.assertEqual(doc["projects"][0]["outcomes"]["next"]["number"], 13)
 
-    def test_the_text_output_shows_the_block_between_the_issues_and_the_intake(self):
+    def test_the_text_output_shows_the_block_before_the_issues(self):
         out = self.run_script("shop").stdout
-        block = out.split("  Outcomes (")[1].split("  Intake\n")[0]
+        block = out.split("  Outcomes (")[1].split("  Issues (")[0]
         self.assertEqual(block.splitlines(), [
             "origin/main:docs/roadmap.md)",
             "    1. checkout [release-critical]  partially evidenced  #13 implement",
@@ -1720,7 +2188,9 @@ class EndToEndTest(unittest.TestCase):
             "      #30    Gift cards  [no outcome label]",
             "    Rules (1)",
             "      format: #99 named in the Outcomes section does not exist"])
-        self.assertLess(out.index("  Issues (7)"), out.index("  Outcomes ("))
+        self.assertLess(out.index("  PRs: none open"), out.index("  Outcomes ("))
+        self.assertLess(out.index("  Outcomes ("), out.index("  Issues (7)"))
+        self.assertLess(out.index("  Issues (7)"), out.index("  Intake\n"))
         needs = out.split("Needs you")[-1]
         self.assertIn("[kitshop] rule: format: #99 named in the Outcomes section does not exist\n", needs)
         self.assertIn("[kitshop] chain_ended: nothing in progress, but next is #13 Payment provider (checkout, implement)", needs)

@@ -9,8 +9,8 @@ session fills at run time (such as <PR_NO> in the issue brief) are not in the ta
 
     fill-brief.py init [<repo-path>]                    write the project file with derived values and TODOs
     fill-brief.py check [<project>]                     list keys that are still missing or TODO
-    fill-brief.py issue [<project>] <issue-no> [--milestone T] [--handover "after merge"|"after PR"] [--mode implement|reconcile|check] [--copy]
-    fill-brief.py maintainer [<project>] <pr-no> [--copy]
+    fill-brief.py issue [<project>] <issue-no> [--milestone T] [--handover "after merge"|"after PR"|none] [--mode implement|reconcile|check] [--outcome ID] [--copy]
+    fill-brief.py maintainer [<project>] <pr-no> [--milestone T] [--handover "after merge"|"after PR"|none] [--outcome ID] [--from-issue N --head SHA --base BRANCH] [--copy]
     fill-brief.py triage [<project>] [--copy]
     fill-brief.py consolidate [<project>] [--copy]
     fill-brief.py outcome [<project>] <outcome-id> [--copy]
@@ -36,7 +36,25 @@ a roadmap without that section and an id that is not one of its outcomes (it nam
 with what is already there, or run the integrated check of a parent; reconcile and check need a project
 with an Outcomes section.
 
-The briefs hold conditional blocks, each marker on a line of its own, no nesting:
+HANDOVER (project file, overridden by `--handover` of `issue` and `maintainer`) shapes the chain of sessions:
+`after merge` (the default) is the relay: the issue session hands its open PR to a fresh maintainer session,
+which reviews and merges it and then starts the issue session for the next issue, so one issue is in progress
+at a time. `after PR` is the parallel chain: the issue session starts its successor as soon as its PR is open
+and reviews and merges the PR itself. `none` starts no successor; with MERGE_BY=session the issue session still
+hands its PR to a maintainer session, which then starts nothing. Any other value is an error. MILESTONE=none
+only removes the milestone filter of the next-issue pick.
+
+`--outcome ID` (issue, maintainer) is the outcome the owner prefers, carried along the chain: the next-issue
+pick stays with it while it has a workable issue. It needs MERGE_BY=session, HANDOVER `after merge` and an
+Outcomes section; an id the section does not know (any more) is no error: one warning line on stderr, and the
+brief is filled without a preference. `maintainer --from-issue N --head SHA --base BRANCH` (all three or none)
+are the hand-over facts: the issue, the head and the target branch of the PR as the session that last pushed to
+it left it. The issue session of the relay chain passes them when it hands its PR over, and `/kit pr` passes
+them, in every mode, once the owner has confirmed that that session has ended; the brief gets the paragraph
+that gives the maintainer session the PR. Without these options the brief shows no trace of them.
+
+The briefs hold conditional blocks, each marker on a line of its own; a block may sit inside another and is
+then kept only when the enclosing branch is kept too:
 
     <!-- if MERGE_BY=maintainer -->
     text kept when the project file says MERGE_BY=maintainer
@@ -44,16 +62,23 @@ The briefs hold conditional blocks, each marker on a line of its own, no nesting
     text kept for every other value (optional; without it nothing is kept)
     <!-- endif -->
 
-A block may key on MERGE_BY (the project file), on ORDER or on MODE (both derived here, set for every
-command). ORDER says how the next issue is picked: `maintainer` for MERGE_BY=maintainer, else `outcomes`
-when the roadmap on origin/<MAIN_BRANCH> (else in the checkout) has an Outcomes section, else `tier`.
-MODE is the `issue --mode` value, `implement` for every other command. `<PROJECT_FILE>`, in the outcome blocks
-and the outcome brief, is the project file's name without `.env`: what fill-brief.py and kit-status.py select
-the project by (kit-status.py takes a whole file name before a part of one), whatever PROJECT_NAME says.
+A block may key on MERGE_BY (the project file) or on a key derived here and set for every command:
+- ORDER, how the next issue is picked: `maintainer` for MERGE_BY=maintainer, else `outcomes` when the roadmap
+  on origin/<MAIN_BRANCH> (else in the checkout) has an Outcomes section, else `tier`;
+- MODE, the `issue --mode` value, `implement` for every other command;
+- CHAIN, who reviews and merges an issue's PR: `relay` (MERGE_BY=session with HANDOVER `after merge` or `none`:
+  a fresh maintainer session) or `own` (HANDOVER `after PR`, and every MERGE_BY=maintainer project);
+- NEXT_ISSUE, `yes` when the session picks and starts the next issue itself in the section "Next issue"
+  (MERGE_BY=session with HANDOVER `after merge`), else `no`;
+- HANDOFF, `yes` with `maintainer --from-issue/--head/--base`, else `no`;
+- PREFER, `yes` with `--outcome`, else `no`.
+`<PROJECT_FILE>` is the project file's name without `.env`: what fill-brief.py and kit-status.py select the
+project by (kit-status.py takes a whole file name before a part of one), whatever PROJECT_NAME says.
+`<PREFERRED_OUTCOME>`, `<HANDOFF_ISSUE>`, `<HANDOFF_SHA>` and `<HANDOFF_BASE>` carry the values of `--outcome`,
+`--from-issue`, `--head` and `--base`; a brief names them only inside the blocks those options select.
 
-The marker lines are dropped and one branch stays, so with MERGE_BY=session (the default, also for a
-project file without the key), a roadmap without an Outcomes section and `--mode implement` a brief
-renders exactly as it did before the blocks existed.
+The marker lines are dropped and the selected branches stay, character for character; a project file
+without MERGE_BY or HANDOVER gets the defaults (session, after merge), so the relay.
 """
 
 import argparse
@@ -76,10 +101,12 @@ BRIEFS = {"issue": HERE / "issue-session.md", "maintainer": HERE / "maintainer-s
 CONFIG_DIR = Path(os.environ.get("PROJECT_KIT_CONFIG", Path.home() / ".config" / "project-kit")) / "briefs"
 TODO = "TODO"
 MERGE_BY_VALUES = ("session", "maintainer")
+HANDOVER_VALUES = ("after merge", "after PR", "none")
 # with MERGE_BY=maintainer these need a value only where a brief still names them (INBOX_ISSUE: such a project posts nothing)
 MERGE_ONLY = ("MERGE_METHOD", "LOCK_MAX", "INBOX_ISSUE")
-CONDITIONAL = re.compile(
-    r"^<!-- if (\w+)=(\w+) -->\n(.*?)^(?:<!-- else -->\n(.*?))?<!-- endif -->(?:\n|\Z)", re.M | re.S)
+# set only by an option (--outcome, --from-issue/--head/--base); a brief names them only inside the blocks the option selects
+OPTION_KEYS = ("PREFERRED_OUTCOME", "HANDOFF_ISSUE", "HANDOFF_SHA", "HANDOFF_BASE")
+CONDITIONAL = re.compile(r"<!-- (?:if (\w+)=(\w+)|(else)|endif) -->")
 MARKER = re.compile(r"^<!-- (?:if \w+=\w+|else|endif) -->", re.M)
 
 # Keys the owner fills once per project, with the help text written into the project file.
@@ -103,11 +130,11 @@ PROJECT_KEYS = [
     ("KIT_PATH", "absolute path of this kit"),
     ("MAIN_BRANCH", "main, master, develop ..."),
     ("MERGE_METHOD", "squash or merge"),
-    ("MERGE_BY", "'session' (the issue session merges its own PR) or 'maintainer' (upstream: someone else merges; the session hands over and never merges)"),
+    ("MERGE_BY", "'session' (our sessions merge our PRs) or 'maintainer' (upstream: someone else merges; the session hands over and never merges)"),
     ("LOCAL_GATE", "gates the CI cannot run, or 'none'"),
     ("LOCK_MAX", "twice SUITE_DURATION plus 30 minutes, e.g. '34 minutes'"),
-    ("MILESTONE", "default milestone for issue chains, or 'none'"),
-    ("HANDOVER", "'after merge' (one issue at a time) or 'after PR' (parallel chain)"),
+    ("MILESTONE", "default milestone for issue chains, or 'none' (no milestone filter)"),
+    ("HANDOVER", "'after merge' (relay, one issue at a time: the issue session hands its open PR to a fresh maintainer session, which merges it and starts the next issue), 'after PR' (parallel chain: the issue session starts its successor once its PR is open and merges the PR itself) or 'none' (no successor)"),
     ("INBOX_ISSUE", "number of the project's one standing inbox issue (label INBOX_LABEL), where findings that fit no bundle and no open issue are recorded; create it once, see onboarding.md"),
     ("INBOX_LABEL", "label of the inbox issue"),
     ("BUNDLE_LABEL", "label of the bundle issues, one open issue per class of defect"),
@@ -273,18 +300,47 @@ def merge_by_error(values):
     return f"MERGE_BY must be {' or '.join(MERGE_BY_VALUES)}, is {values['MERGE_BY']!r}"
 
 
-def resolve_conditionals(body, values):
-    """Keep the branch of every `<!-- if KEY=value -->` block that the project's values select."""
-    def pick(match):
-        key, expected, then, otherwise = match.groups()
-        if key not in values:
-            sys.exit(f"conditional block on unknown key {key}")
-        return then if values[key] == expected else (otherwise or "")
+def handover_error(values):
+    """Why the project's HANDOVER is not usable, or '' (a missing value is left to the TODO check)."""
+    value = values.get("HANDOVER", TODO)
+    if value in ("", TODO) or value in HANDOVER_VALUES:
+        return ""
+    return f"HANDOVER must be {', '.join(repr(v) for v in HANDOVER_VALUES[:-1])} or {HANDOVER_VALUES[-1]!r}, is {value!r}"
 
-    body = CONDITIONAL.sub(pick, body)
-    if MARKER.search(body):
+
+def derive_chain(values):
+    """The derived keys of the chain: CHAIN (relay or own) and NEXT_ISSUE (yes when the session itself picks the next issue)."""
+    session = values["MERGE_BY"] == "session"
+    return {"CHAIN": "relay" if session and values["HANDOVER"] in ("after merge", "none") else "own",
+            "NEXT_ISSUE": "yes" if session and values["HANDOVER"] == "after merge" else "no"}
+
+
+def resolve_conditionals(body, values):
+    """Keep the branch of every `<!-- if KEY=value -->` block that the project's values select; blocks may nest,
+    and a line is kept only when every block around it keeps the branch it stands in."""
+    kept, stack = [], []  # per open block: [branch taken, else seen]
+    for line in body.splitlines(keepends=True):
+        marker = CONDITIONAL.fullmatch(line.rstrip("\n"))
+        if marker is None:
+            if MARKER.match(line):  # a marker with more text on its line
+                sys.exit("unbalanced conditional marker in the brief")
+            if all(taken for taken, _ in stack):
+                kept.append(line)
+            continue
+        key, expected, otherwise = marker.groups()
+        if key:
+            if key not in values:
+                sys.exit(f"conditional block on unknown key {key}")
+            stack.append([values[key] == expected, False])
+        elif not stack or (otherwise and stack[-1][1]):
+            sys.exit("unbalanced conditional marker in the brief")
+        elif otherwise:
+            stack[-1] = [not stack[-1][0], True]
+        else:
+            stack.pop()
+    if stack:
         sys.exit("unbalanced conditional marker in the brief")
-    return body
+    return "".join(kept)
 
 
 def inbox_error(values):
@@ -331,10 +387,44 @@ def outcome_error(values):
         return (f"{values['REPO_PATH']} has no Outcomes section in docs/roadmap.md"
                 f"{f' (read {source})' if source else ''}: outcomes need one with at least one '### <id>: <sentence>' heading, "
                 f"see the docstring of {HERE / 'outcomes.py'}")
-    if queue.outcome(values["OUTCOME"]) is None:
-        known = ", ".join(o.id for o in queue.outcomes) or "none"
-        return f"no outcome {values['OUTCOME']!r} in the Outcomes section of {source}; outcomes: {known}"
-    return ""
+    return unknown_outcome(queue, source, values["OUTCOME"])
+
+
+def unknown_outcome(queue, source, outcome_id):
+    """Why `outcome_id` is not an outcome of the section, or ''."""
+    if queue.outcome(outcome_id) is not None:
+        return ""
+    known = ", ".join(o.id for o in queue.outcomes) or "none"
+    return f"no outcome {outcome_id!r} in the Outcomes section of {source}; outcomes: {known}"
+
+
+def chain_options(args, values):
+    """Check --outcome and --from-issue/--head/--base against the project and set their keys; exits with one line.
+    An --outcome id the Outcomes section does not know only warns: the preference has ended, the brief carries none."""
+    outcome_id = getattr(args, "outcome", None)
+    if outcome_id is not None:
+        if values["ORDER"] != "outcomes":
+            sys.exit("--outcome needs MERGE_BY=session and an Outcomes section in docs/roadmap.md: the outcome ids come from it")
+        if values["NEXT_ISSUE"] != "yes":
+            sys.exit(f"--outcome needs HANDOVER 'after merge', is {values['HANDOVER']!r}: only that chain picks a next issue")
+        problem = unknown_outcome(*load_queue(values), outcome_id)
+        if problem:
+            print(f"warning: {problem}; the brief carries no preferred outcome", file=sys.stderr)
+        else:
+            values["PREFER"], values["PREFERRED_OUTCOME"] = "yes", outcome_id
+    facts = [getattr(args, key, None) for key in ("from_issue", "head", "base")]
+    if facts.count(None) not in (0, 3):
+        sys.exit("--from-issue, --head and --base go together: give all three or none")
+    if facts[0] is None:
+        return
+    issue, head, base = facts
+    if not re.fullmatch(r"[0-9]+", issue) or int(issue) < 1:
+        sys.exit(f"--from-issue must be a positive issue number, is {issue!r}")
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", head):
+        sys.exit(f"--head must be a commit SHA of 7 to 40 hex characters, is {head!r}")
+    if not re.fullmatch(r"[^\s`~^:?*\[\\]+", base) or base.startswith("-"):
+        sys.exit(f"--base must be a branch name, is {base!r}")
+    values.update(HANDOFF="yes", HANDOFF_ISSUE=str(int(issue)), HANDOFF_SHA=head, HANDOFF_BASE=base)
 
 
 def brief_body(kind, values):
@@ -356,7 +446,7 @@ def fill(kind, values):
     brief = BRIEFS[kind]
     keys = table_keys(brief)
     body = brief_body(kind, values)
-    gaps = missing(values, keys)
+    gaps = [k for k in missing(values, keys) if k not in OPTION_KEYS or names(body, k)]
     if values["MERGE_BY"] != "session":
         gaps = [k for k in gaps if k not in MERGE_ONLY or names(body, k)]
     if gaps:
@@ -364,7 +454,8 @@ def fill(kind, values):
     if names(body, "INBOX_ISSUE") and inbox_error(values):
         sys.exit(inbox_error(values))
     for key in keys:
-        body = body.replace(f"<{key}>", values[key]).replace(f"{{{{{key}}}}}", values[key])
+        if key in values:  # an option key without its option is in no kept block (checked above)
+            body = body.replace(f"<{key}>", values[key]).replace(f"{{{{{key}}}}}", values[key])
     left = [k for k in keys if names(body, k)]
     if left:
         sys.exit(f"placeholders left after filling: {', '.join(left)}")
@@ -394,11 +485,18 @@ def main(argv=None):
             p.add_argument(number, type=str if kind == "outcome" else int)
         p.add_argument("--copy", action="store_true", help="copy the brief to the clipboard instead of printing it")
         p.add_argument("--out", help="write the brief to this file")
+        if kind in ("issue", "maintainer"):
+            p.add_argument("--milestone", help="milestone the next issue comes from, or 'none' (no milestone filter)")
+            p.add_argument("--handover", choices=HANDOVER_VALUES,
+                           help="the chain: 'after merge' (relay), 'after PR' (parallel) or 'none' (no successor)")
+            p.add_argument("--outcome", help="the outcome the owner prefers, carried along the chain; needs HANDOVER 'after merge' and an Outcomes section")
         if kind == "issue":
-            p.add_argument("--milestone", help="milestone the next issue comes from, or 'none'")
-            p.add_argument("--handover", choices=["after merge", "after PR"], help="when the successor session starts")
             p.add_argument("--mode", choices=outcomes.MODES, default="implement",
                            help="how the issue is worked: implement (default), reconcile or check; the last two need an Outcomes section")
+        if kind == "maintainer":
+            p.add_argument("--from-issue", help="hand-over facts: the issue the PR closes or references (with --head and --base)")
+            p.add_argument("--head", help="hand-over facts: the PR's head SHA as the session that last pushed left it (with --from-issue and --base)")
+            p.add_argument("--base", help="hand-over facts: the PR's target branch as that session left it (with --from-issue and --head)")
     args = parser.parse_args(argv)
     if args.cmd == "init":
         repo = Path(args.repo).expanduser().resolve()
@@ -419,8 +517,17 @@ def main(argv=None):
         return
 
     values = {**{k: DEFAULTS.get(k, TODO) for k, _ in PROJECT_KEYS}, **read_config(path)}
-    values["MODE"] = getattr(args, "mode", "implement")  # derived, set for every command: blocks on MODE and ORDER always resolve
+    if handover_error(values):
+        sys.exit(f"{path}: {handover_error(values)}")
+    if args.cmd in ("issue", "maintainer"):
+        if args.milestone:
+            values["MILESTONE"] = args.milestone
+        if args.handover:
+            values["HANDOVER"] = args.handover
+    # derived, set for every command: blocks on these keys always resolve
+    values["MODE"] = getattr(args, "mode", "implement")
     values["ORDER"] = derive_order(values)
+    values.update(derive_chain(values), HANDOFF="no", PREFER="no")
     values["PROJECT_FILE"] = path.stem  # the name that selects this project in fill-brief.py and kit-status.py, whatever PROJECT_NAME says
     if args.cmd == "check":
         if merge_by_error(values):
@@ -439,12 +546,10 @@ def main(argv=None):
         if args.mode != "implement" and values["ORDER"] != "outcomes":
             sys.exit(f"--mode {args.mode} needs MERGE_BY=session and an Outcomes section in docs/roadmap.md: the modes come from it")
         values["TASK"] = f"Issue #{args.issue_no}"
-        if args.milestone:
-            values["MILESTONE"] = args.milestone
-        if args.handover:
-            values["HANDOVER"] = args.handover
+        chain_options(args, values)
     elif args.cmd == "maintainer":
         values["PR_NO"] = str(args.pr_no)
+        chain_options(args, values)
     elif args.cmd == "outcome":
         values["OUTCOME"] = args.outcome_id
         values["OUTCOME_LABEL"] = values["OUTCOME_LABEL_PREFIX"] + args.outcome_id

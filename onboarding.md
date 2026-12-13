@@ -252,27 +252,39 @@ refuse there.
    without labels, every issue counts as unassigned and nothing is picked.
 4. **The roadmap.** The section is a change to `docs/roadmap.md`: `/kit queue` creates the issue
    `docs(roadmap): add the outcomes section` and starts its session, or you commit the section
-   yourself. From its merge on, `/kit status` shows the outcomes, `/kit next` picks by them, and an
-   issue without an outcome label is never picked. `/kit queue` runs again whenever new issues need a
-   place.
+   yourself. From its merge on, `/kit status` shows the outcomes first, `/kit next` names them with
+   their state and starts at once on the next due issue (the first workable issue of the first
+   unfinished outcome, whether or not a later one is already in progress; `/kit next <id>` prefers
+   one outcome), and an issue without an outcome label is never
+   picked. Before the section exists, `/kit next` in a `MERGE_BY=session` project says so and
+   continues as `/kit queue`; you may answer that the work should go by tier. `/kit queue` runs
+   again whenever new issues need a place.
 
 ## 10 Start the session chain
 
-Every issue gets its own session with empty context, which takes it from claiming it to the merge
-(to the handover to the maintainer, where the project file says `MERGE_BY=maintainer`: see below);
-the templates are in [playbook/session-briefs/](playbook/session-briefs/) (`<KIT_PATH>`
-in the templates is the kit's local path, because the playbook does not live in the project). The
-owner starts only the beginning of a chain. In Claude Code each issue session starts its successor
-itself: with `<HANDOVER>` = `after PR` as soon as its own PR/MR is open, with `after merge` only
-after its merge, so that one issue at a time is in progress ([Workflow](playbook/workflow.md), "One
-session, one task"). Start with `after merge`; switch to `after PR` once the chain runs smoothly.
+Every issue gets its own session with empty context, which takes it from claiming it to an open
+PR/MR (to the handover to the maintainer, where the project file says `MERGE_BY=maintainer`: see
+below). In Claude Code and in Codex alike that session hands the PR/MR to a fresh maintainer
+session, which reviews, fixes and merges it and then starts the issue session for the next issue,
+so one issue at a time is in progress. The templates are in
+[playbook/session-briefs/](playbook/session-briefs/) (`<KIT_PATH>` in the templates is the kit's
+local path, because the playbook does not live in the project). The owner starts only the
+beginning of a chain, and the chain goes on past an issue that is released as blocked or a PR/MR
+that ends unmerged, until the picker has no issue left, its data is incomplete or another chain is
+running ([Workflow](playbook/workflow.md), "One session, one task"). `HANDOVER` in the project file
+sets the timing: `after merge` (the default) is the chain above; with `after PR` the issue session
+starts its successor as soon as its own PR/MR is open and reviews and merges that PR/MR itself, so
+issues overlap; `none` starts no successor. Start with `after merge`; switch to `after PR` once the
+chain runs smoothly. `MILESTONE=none` only means that the next issue is not filtered by milestone.
 
 The simplest way is the `/kit` skill, used in a chat that runs in the project's main checkout:
 link it once with `ln -s <KIT_PATH>/playbook/skills/kit ~/.claude/skills/kit`, register the project
-with `/kit init` and complete the TODO values it names, then `/kit next` starts the next unblocked
-issue by tier (in a project with an Outcomes section, step 9: by outcome, and `/kit outcome <id>`
-starts a session for a whole outcome) as a detached session, `/kit pr <N>` a maintainer session,
-`/kit triage` a triage session for the inbox, `/kit consolidate` (once, on your word) the
+with `/kit init` and complete the TODO values it names, then `/kit next` starts the chain at the next
+unblocked issue by tier (in a project with an Outcomes section, step 9: by outcome, and `/kit next <id>`
+prefers one; `/kit outcome <id>` starts a session for a whole outcome) as a detached session,
+`/kit issue <N>` the chain at that issue, `/kit pr <N>` a maintainer session for a PR/MR (it
+continues the chain after its merge), `/kit triage` a triage session for the inbox,
+`/kit consolidate` (once, on your word) the
 consolidation session for a grown tier 3 backlog, `/kit bug <text>` or
 `/kit feat <text>` drafts an issue from a sentence and starts it after your OK, `/kit scripts` lists
 procedures that sessions repeat by hand and that could become scripts, and `/kit status`
@@ -282,34 +294,34 @@ the project name, and `/kit status` covers all registered projects.
 In Codex the same commands run as `$kit …`: link the supplement once with
 `ln -s <KIT_PATH>/playbook/skills/kit-codex ~/.agents/skills/kit`. It reads the Claude skill and
 maps the desktop app's session tools to the Codex app's thread tools. Run `$kit status` to see the
-available work, then `$kit issue <N>` to choose an issue or `$kit next` to use the picker. For
-`MERGE_BY=session`, the issue thread opens its PR/MR and hands it off to a fresh PR thread for
-review and merge. After confirming the merge, that thread starts the next eligible issue, even
-when no milestone is configured. A successful no-PR reconcile or integrated check can also start
-a successor after recording evidence, closing the issue and cleaning up. A block or failure
-stops the default chain and leaves the thread visible. Each successful task archives its own
-chat after reporting and confirming any required handoff. Add the project name outside its
-checkout. To recover a stopped PR/MR with no active owner, use `$kit pr <N>`, then `$kit next`
-after it merges. See
+available work, then `$kit issue <N>` to choose an issue, `$kit pr <N>` for a PR/MR or `$kit next`
+to use the picker. The chain is the one described above, with threads in place of sessions, and it
+goes on when no milestone is configured. A block or failure leaves its thread visible and the chain
+goes on past it. Each successful task archives its own chat after reporting and confirming any
+required hand-over. Add the project name outside its checkout. To recover a PR/MR with no active
+owner, use `$kit pr <N>`, which continues the chain after its merge. See
 [Working with Codex](REFERENCE.md#working-with-codex) for the other entry points.
 
-For the original Claude Code workflow by hand:
+To start the sessions by hand:
 
 1. A new, empty chat with the [issue session](playbook/session-briefs/issue-session.md) and
    `<TASK>` = first issue of the milestone; `playbook/session-briefs/fill-brief.py issue <repo-path> <N>
    --copy` fills the brief from `~/.config/project-kit/briefs/<project>.env`, which
-   `fill-brief.py init <repo-path>` creates once. It opens the PR/MR, starts the issue session
-   for the next issue, has its PR/MR checked by a `verifier` with fresh context,
-   fixes the findings and merges it itself. If there is no unblocked issue left, the chain ends,
-   and the owner restarts it as soon as the milestone has open issues again.
-2. The [maintainer session](playbook/session-briefs/maintainer-session.md) only for a PR/MR
-   that no session is working on anymore, with `<PR_NO>` = that PR/MR: an issue session ended
-   without a merge (it never waits for the owner, for example for a user check `owner` or an
-   answer, and waits at most an hour for a stack base; the comment "Not merged" on the PR/MR
-   and its report give the reason), a session was aborted, a parked PR/MR has been released,
-   or it comes from outside the kit. It brings it to completion and starts no successor
-   session. For a member of a stack whose session ended before the base was merged, the base's
-   session starts it itself after its merge.
+   `fill-brief.py init <repo-path>` creates once. It has its diff checked by a `verifier`, opens the
+   PR/MR and hands it to a fresh maintainer session, which has the PR/MR reviewed by a `verifier`
+   with fresh context, fixes the findings, merges it and starts the issue session for the next
+   issue. With `--handover "after PR"` the issue session instead starts its successor as soon as
+   its PR/MR is open and reviews and merges it itself. If there is no unblocked issue left, the
+   chain ends, and the owner restarts it as soon as the milestone has open issues again.
+2. The [maintainer session](playbook/session-briefs/maintainer-session.md), which the issue
+   session starts at its hand-over, and by hand only for a PR/MR that no session is working on
+   anymore, with `<PR_NO>` = that PR/MR: a session ended without a merge (it never waits for the
+   owner, for example for a user check `owner` or an answer, and waits at most an hour for a stack
+   base; the comment "Not merged" on the PR/MR and its report give the reason), a session was
+   aborted or a hand-over failed, a parked PR/MR has been released, or it comes from outside the
+   kit. It brings the PR/MR to completion and, with `HANDOVER` `after merge`, then starts the issue
+   session for the next issue. For a member of a stack whose session ended before the base was
+   merged, in the parallel chain the base's session starts it itself after its merge.
 3. The [triage session](playbook/session-briefs/triage-session.md) for the inbox issue, with
    `playbook/session-briefs/fill-brief.py triage <repo-path> --copy`: it records a disposition next
    to every open line, creates bundles and issues (for tier 1 and tier 2 lines) with a tier and changes no code.
@@ -341,7 +353,7 @@ a full planning chat pays for that again for every finished session. Every sessi
 detaches from its starter first thing with `detach_session` (it is in the briefs). For the
 project sessions only the connectors and plugins the project needs should be switched on;
 every MCP server pays its tool list in every step of every session.
-In the terminal a session names the next issue in its report, and the owner copies the
+In the terminal a session names the next issue or the PR/MR in its report, and the owner copies the
 filled-in brief into a new chat. All sessions of a project run on one machine,
 because the locks under `/tmp` and the worktree claims apply only there. Merging happens one at a
 time under a short lock (`/tmp/<project>-merge.lock`), which a session holds only around updating

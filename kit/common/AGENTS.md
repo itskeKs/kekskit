@@ -108,8 +108,9 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
 - A session pushes only the branch of the {{HOST_PR_ABBR}} it owns and merges that {{HOST_PR_ABBR}} only
   after a fresh review by an agent that gets nothing from its context, on green CI, under the merge
   lock (Context economy). Delegated Codex workers and subagents never push or merge. In the default
-  Codex chain, the issue task opens the {{HOST_PR_ABBR}} and the PR task receives ownership for review,
-  fixes and merge. Never push to `{{DEFAULT_BRANCH}}`. <!-- proven -->
+  chain the issue session opens the {{HOST_PR_ABBR}} and hands it to a fresh maintainer session,
+  which owns review, fixes and merge from then on; the issue session never reviews or merges its
+  own. Never push to `{{DEFAULT_BRANCH}}`. <!-- proven -->
 - Progress is code, tests and a commit. Do not create state, contract, receipt, evidence, handoff,
   hash or audit files, do not build sequential repair or review chains that pass such files
   along, and write no new plan, log or status documents; decisions go into the issue, the
@@ -192,11 +193,15 @@ Codex hook) is subject matter, not attribution. <!-- proven -->
 One issue per session, cut to fit a 64k context (the outcome session below excepted). Read only the
 files the issue names; read large files with `rg -n` and line ranges. <!-- proven -->
 
-A session has exactly one task. In Claude Code the issue session owns the issue from claim to
-merge and starts the next issue at the configured handover. In the default Codex chain an issue
-task stops writing when it opens and hands off its {{HOST_PR_ABBR}} to a fresh PR task. That task
-owns review and merge, and starts the next eligible issue after it verifies the merge. A standalone
-PR recovery task ends with its own {{HOST_PR_ABBR}}. The outcome session of a project whose
+A session has exactly one task. The issue session owns its issue up to an open {{HOST_PR_ABBR}} and
+stops writing when it hands that {{HOST_PR_ABBR}} to a fresh maintainer session. That session owns
+review and merge, and after the merge or an exit without one it starts the session for the next
+issue; a maintainer session that the owner starts for a {{HOST_PR_ABBR}} no session owns continues
+the chain the same way. The chain goes on past an issue or {{HOST_PR_ABBR}} that ended blocked or
+unmerged, and ends only when no issue is left to pick, the picker's data is incomplete or another
+chain is running. The project's handover setting changes this: `after PR` lets the issue session
+start its successor as soon as its {{HOST_PR_ABBR}} is open and merge its own, `none` starts no
+successor. The outcome session of a project whose
 `docs/roadmap.md` has an `## Outcomes` section works one outcome, and every task inside it
 (a build, a review round, an acceptance run) is one fresh subagent. The next issue gets a new session
 with an empty context, never the same chat and never a fork of it: every further task in the same
@@ -224,7 +229,10 @@ Work in a git worktree outside the main checkout with a predictable name: `<repo
 issue, `<repo>-review-N` for a {{HOST_PR_ABBR}} under review. A worktree lives exactly as long as its
 {{HOST_PR_ABBR}} and belongs to the issue or {{HOST_PR_ABBR}}, not to the session that created it: once that
 is merged or closed, check that the tree is clean and that nothing runs there (after a merge
-also that it landed on `{{DEFAULT_BRANCH}}`), then `git worktree remove <dir> && git branch -D <branch>`. The session that
+also that it landed on `{{DEFAULT_BRANCH}}`), then `git worktree remove <dir> && git branch -D <branch>`. A session
+removes an issue worktree it did not create itself only when `git -C <dir> branch --show-current`
+names the head branch of that {{HOST_PR_ABBR}}; on any other branch the worktree is another session's
+claim and stays, named in the report. The session that
 merges removes the issue worktree of the merged {{HOST_PR_ABBR}} (a maintainer session also its review
 worktree); every new session removes stale worktrees of its kind before it starts. An existing
 `<repo>-issue-N` means issue N is being worked on.

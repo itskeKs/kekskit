@@ -26,8 +26,8 @@ attaches them.
 
 A change follows this path. The owner keeps a roadmap with milestones. Each backlog item becomes an
 issue in a spec format, with a user check that says what a user does and sees. The issue session
-works in its own worktree, writes tests red first and opens the PR (GitLab: MR). Claude Code keeps
-ownership in that session. In the default Codex chain a fresh PR task takes ownership. An
+works in its own worktree, writes tests red first and opens the PR (GitLab: MR). In Claude Code and
+in Codex alike it then hands the PR to a fresh maintainer session, which takes ownership. An
 independent `verifier` reviews it, and the session that owns the PR fixes the findings
 in rounds. A small finding outside the scope is fixed in that PR and listed under "Fixed in
 passing"; every other one, and every finding after the third review, when the scope is frozen, is
@@ -36,11 +36,14 @@ project's inbox issue, which a triage session later sorts (an issue of its own o
 tier 2 line; a blocker-category finding or a core journey step a user cannot finish is filed at
 once). A procedure of several commands that sessions
 keep running by hand is recorded the same way, with the class `repeat`; the triage session turns it
-into an issue for a script and asks the owner first. In Claude Code the issue session starts the
-next unblocked issue at the configured handover. By default in Codex the PR task does so after
-confirming its merge. Before the merge of a PR with a user check, a blind acceptance agent
+into an issue for a script and asks the owner first. After the merge, or after an exit without
+one, the maintainer session starts the session for the next unblocked issue, so one issue is in
+progress at a time and the chain keeps going past a block; it ends when nothing is left to pick.
+The project key `HANDOVER` can start the successor as soon as the PR is open or not at all.
+Before the merge of a PR with a user check, a blind acceptance agent
 without code access tries the user check. Per milestone it runs over all core journeys, and the
-owner accepts the result. A manual maintainer session can recover a PR with no active owner.
+owner accepts the result. A maintainer session that the owner starts (`/kit pr N`) recovers a PR
+with no active owner and continues the chain the same way.
 Merges run one at a time under a short lock, so CI has checked exactly what lands.
 
 In a repository where someone else merges (an upstream project we contribute to), the project file
@@ -147,8 +150,9 @@ If you use other tooling for these pieces, provide equivalents before you start 
    ```
    Or use the skill: `ln -s ~/Developer/project-kit/playbook/skills/kit ~/.claude/skills/kit`.
    In a chat that runs in the project checkout, `/kit init` does the same as `fill-brief.py init`.
-   `/kit next` then starts the next unblocked issue, and `/kit status` shows what needs the owner.
-   `/kit issue <N>`, `/kit pr <N>`, `/kit bug <text>`, `/kit feat <text>`, `/kit triage` and, once and
+   `/kit next` then starts the chain at the next unblocked issue (`/kit next <outcome-id>` prefers an
+   outcome), and `/kit status` shows what needs the owner. `/kit issue <N>` and `/kit pr <N>` start
+   the chain at one issue or one PR, and `/kit bug <text>`, `/kit feat <text>`, `/kit triage` and, once and
    on the owner's word, `/kit consolidate` start other sessions. `/kit scripts` searches the project once, read-only, for procedures that were run by hand
    at least twice and lists them; a script is built only from an issue the owner agreed to. A project
    that wants to work by outcomes drafts them with `/kit queue` and starts the session of one with
@@ -156,7 +160,7 @@ If you use other tooling for these pieces, provide equivalents before you start 
    inbox issue and `INBOX_ISSUE` in the project file ([onboarding.md](onboarding.md), step 8).
 
 All sessions of a project run on one machine, because the merge lock and the worktree claims live
-under `/tmp`. See [Working with Codex](#working-with-codex) for the default Codex handoffs.
+under `/tmp`. See [Working with Codex](#working-with-codex) for the Codex tools.
 
 ## Repository layout
 
@@ -215,7 +219,7 @@ Kit files carry two kinds of placeholders.
 freeze, never fixed in passing, never dismissed by a triage run and never merged by a consolidation run. `{{LOCK_RULE}}`, `{{SUITE_DURATION}}`, `{{UI_EVIDENCE}}`
 and `{{BLOCKER_CATEGORIES}}` also appear in the session briefs.
 
-### Keys for the findings intake
+### Project keys for the chain and the findings intake
 
 The session briefs also read these keys from the project file
 `~/.config/project-kit/briefs/<project>.env`, not from the repository. `fill-brief.py init` writes
@@ -223,12 +227,26 @@ the defaults, and a project file that does not name a key with a default gets th
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `MILESTONE` | `none` | Title of the milestone the next issue is picked from, or `none`: no milestone filter. It only filters; it does not end the chain (an outcomes project ignores it). `--milestone` on `/kit issue`, `/kit pr` and `fill-brief.py` overrides it for one chain |
+| `HANDOVER` | `after merge` | The chain. `after merge`: the relay, one issue in progress at a time; the issue session hands its open PR to a fresh maintainer session, which merges it or ends it without a merge and then starts the session for the next issue. `after PR`: the parallel chain; the issue session starts its successor as soon as its PR is open and reviews and merges its own PR. `none`: no successor; with `MERGE_BY=session` the PR still goes to a maintainer session, which merges it and starts nothing. Anything else is an error that names the project file. `--handover` overrides it for one chain |
 | `INBOX_ISSUE` | none, must be set | Number of the project's one standing inbox issue, without `#`. Needed by the issue, maintainer, triage and consolidate briefs, except with `MERGE_BY=maintainer`, where nothing is recorded on the tracker |
 | `INBOX_LABEL` | `inbox` | Label of the inbox issue |
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |
 | `TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL` | `tier:1`, `tier:2`, `tier:3` | The work order: launch blocker, before launch, after launch. The next issue is picked by tier; an issue without one of these labels, and the inbox, are never picked |
 | `OUTCOME_LABEL_PREFIX` | `outcome:` | Prefix of the outcome labels: an issue belongs to the outcome `<id>` by the label `<prefix><id>`. Read only in a project whose `docs/roadmap.md` has an `## Outcomes` section ([Outcomes](#outcomes)) |
 | `OUTCOME_EVIDENCE_AUTHORS` | none: the authenticated login only | Further logins, separated by commas or spaces, whose evidence comments count besides the login `gh` or `glab` is authenticated as, e.g. a second maintainer's. Read only by `kit-status.py`, only in a project with an `## Outcomes` section ([Evidence](#evidence)); `fill-brief.py init` does not write it |
+
+`fill-brief.py` derives the keys that select blocks of the briefs and sets them for every command:
+`ORDER` (`maintainer`, `outcomes` or `tier`: how the next issue is picked), `MODE` (`implement`,
+`reconcile` or `check`, from `issue --mode`), `CHAIN` (`relay` for `MERGE_BY=session` with `HANDOVER`
+`after merge` or `none`, else `own`: `after PR` and every `MERGE_BY=maintainer` project),
+`NEXT_ISSUE` (`yes` for `MERGE_BY=session` with `after merge`: the session ends by running the
+section "Next issue"), `HANDOFF` (`yes` with `maintainer --from-issue --head --base`, in every mode) and
+`PREFER` (`yes` with `--outcome`). Blocks may nest. Four placeholders are set only by an option and
+appear only in the blocks it selects: `<PREFERRED_OUTCOME>` (`--outcome`), and the hand-over facts
+`<HANDOFF_ISSUE>`, `<HANDOFF_SHA>` and `<HANDOFF_BASE>` (`--from-issue`, `--head`, `--base`), which
+the relay's issue session passes when it hands its PR over and `/kit pr` passes, read from the host,
+once the owner has confirmed that the session that last pushed to the PR has ended.
 
 The one-time setup (create the labels and the inbox issue, set `INBOX_ISSUE`) is step 8 of
 [onboarding.md](onboarding.md). `kit-status.py` shows `not set up` where the inbox or the labels
@@ -328,7 +346,7 @@ Evidence that holds only CI runs: a green build is no user check. A CI run is a 
 knows no other CI system, whose build URL counts as a link. An issue without a user check still gets
 a record, with Observed "no user-visible change" and the merged PR as Evidence. Only comments on the
 issue itself are read, not those of its PR, and only those by the project's own accounts: the login `gh`
-or `glab` is authenticated as, plus the logins in `OUTCOME_EVIDENCE_AUTHORS` ([keys](#keys-for-the-findings-intake)).
+or `glab` is authenticated as, plus the logins in `OUTCOME_EVIDENCE_AUTHORS` ([keys](#project-keys-for-the-chain-and-the-findings-intake)).
 A comment in this format by anybody else is ignored, so that a stranger on a public tracker cannot set a
 verdict. When `kit-status.py` cannot read its own login, the outcome view is left out with an error line
 instead of counting every comment.
@@ -351,9 +369,10 @@ as merged, as before; the owner removes a dropped issue's label and lines by han
 
 `kit-status.py <project> --next` returns a compact JSON decision for one project. Its `next` is
 the single candidate with its number and mode, or `null`. `running` identifies an issue claim
-without a PR or the first active PR for the chain guard. A false `picker_ok` means the data is
-incomplete. Report the `errors` sample and total count and pause selection. Diagnostic lists
-contain up to five entries each, with totals in `counts`.
+without a PR or the first active PR for the chain guard; a PR labelled `parked` is not active (only
+the owner releases it), nor is one whose latest marker is "Not merged" or "Merged". A false
+`picker_ok` means the data is incomplete. Report the `errors` sample and total count and pause
+selection. Diagnostic lists contain up to five entries each, with totals in `counts`.
 
 For tier and maintainer ordering, the picker reads all pages of matching open issues and their
 comments. Tier ordering skips the inbox and untiered issues, including when there is no milestone.
@@ -362,8 +381,28 @@ Within a tier it uses the references in the registered checkout's milestone list
 for the owner's issues regardless of tier. A single project can use `--milestone NAME` to override
 its filter, or `--milestone none` for issue-number order within a tier. Outcome ordering ignores
 the milestone filter. On a successor call, `--exclude-issue N` removes the current issue from tier
-or maintainer ordering. If the Outcomes picker still selects N, `next` is empty with
-`stop: "current_issue"`. If its pick has an orphaned claim branch, `stop` is `"leftover_branch"`.
+or maintainer ordering and passes it over in outcome ordering. An issue with a branch `issue-N` but
+no worktree, the leftover of an aborted session, is passed over in every ordering as well; in
+outcome ordering both appear in `skipped` with their reason (the decision of tier and maintainer
+ordering has no `skipped`), and in every ordering `counts.leftover_branches` is the number of open
+issues of the candidate set with such a branch, for the owner to clean up. The picker deletes nothing.
+
+`--outcome <id>` (only with `--next`) names the outcome the owner prefers. In a project that works
+by outcomes the pick is that outcome's first workable issue when it has one, else the normal pick,
+and the decision says which in `preferred`: `{"id", "known", "used", "reason"}`, with `known` false
+when the id is not in the section (`id` is clipped like the other free text of the decision), and `used` false and a
+short `reason` when the id is unknown, the outcome has passed or is on hold, nothing in it can be
+worked, or a half-merged ship-together group of another outcome comes first. `preferred` is `null`
+without the option and outside outcome order. The pass-over rules above apply to the preferred pick as
+well. The decision also carries `outcomes`: `null` without an Outcomes section (a `MERGE_BY=session`
+project is then asked to draft one first, `/kit queue`), else the outcomes in the section's order,
+at most 25, with the total in `counts.outcomes` and the number of outcomes per `state` over all of
+them in `counts.outcome_states` (`passed`, `held`, `in_progress`, `not_started`; absent without a
+section), from which "every outcome has passed" is read: `id`, `sentence`, `release_critical`, `status`,
+`state`, `open`, `closed`, `next` (an issue number or `null`) and `next_action`. `state` is what the
+owner sees: `passed`, `held`, `in_progress` (a member issue is closed or has an evidence record, a
+PR or a worktree) or `not_started`; `status` is the computed status (above), so a blocked outcome
+that has not begun reads `status: "blocked"`, `state: "not_started"`.
 
 `--json --picker` still returns the complete candidate view for legacy handoffs that compare
 file scopes and for the outcome orchestrator. Read just the fields needed from it in bounded
@@ -375,7 +414,7 @@ children, requires, hold, tier, evidence and skip reason), `next` (the pick), `s
 `unassigned` and `violations`. A project without a section, with `MERGE_BY=maintainer` or run with
 `--no-issues` has no `outcomes` key and its output is unchanged. When a call for the view fails,
 `outcomes` is `null`, an error line says why, and nothing is picked by tier instead. The text view has a block
-"Outcomes" with the same content. The pick:
+"Outcomes" with the same content, after the PR list and before the issue list. The pick:
 
 1. A ship-together group with at least one closed and at least one open member is finished first:
    its first open member without a skip reason.
@@ -403,12 +442,14 @@ unassigned issues as the kind `unassigned`.
 
 | Command | What it does |
 | --- | --- |
-| `fill-brief.py issue [<project>] <N> --mode implement\|reconcile\|check` | the issue brief for that mode; in a project with a section its order and evidence steps follow the outcome logic, otherwise the brief is the tier brief as before |
+| `fill-brief.py issue [<project>] <N> [--milestone T] [--handover "after merge"\|"after PR"\|none] [--mode implement\|reconcile\|check] [--outcome <id>]` | the issue brief for that mode and chain; in a project with a section its order and evidence steps follow the outcome logic, otherwise the brief is the tier brief. `--outcome` carries the owner's preferred outcome along the chain and needs `MERGE_BY=session`, `HANDOVER` `after merge` and an id of the section; without it the brief shows no trace of a preference. The outcome session reads the brief with `--handover "after PR"`, the render in which one session takes its issue from the claim to the merge |
+| `fill-brief.py maintainer [<project>] <PR> [--milestone T] [--handover …] [--outcome <id>] [--from-issue <N> --head <sha> --base <branch>]` | the maintainer brief, with the same three options as `issue`. `--from-issue`, `--head` and `--base` (all three or none, with every `MERGE_BY` and handover) add the paragraph that gives this session the PR of issue `<N>` at that head and target branch, and lift its two-hour rule; the session accepts the PR only when its head and target are still exactly these. The relay's issue session passes them, and `/kit pr` passes them, read from the host, for a PR younger than two hours once the user has confirmed that the session that last pushed to it has ended. An `--outcome` id the section does not know only warns and fills the brief without a preference. With `HANDOVER` `after merge` the session ends by running "Next issue", with `after PR` and `none` it starts no successor |
 | `fill-brief.py consolidate [<project>]` | the brief of the consolidation session ([consolidate-session.md](playbook/session-briefs/consolidate-session.md)); refuses with `MERGE_BY=maintainer`. `/kit consolidate` starts it, once and on the owner's word: it proposes read-only, changes the tracker only after the owner's yes in its chat, and holds `/tmp/<project>-consolidate.lock` while it applies |
 | `fill-brief.py outcome [<project>] <id>` | the brief of the outcome session ([outcome-session.md](playbook/session-briefs/outcome-session.md)); refuses without a section, for an unknown id and with `MERGE_BY=maintainer` |
 | `/kit queue` | a read-only draft of the section and the labels for a backlog; nothing is written before the owner's yes |
 | `/kit outcome [<id>]` | starts the outcome session, `outcome-<id>`, one per outcome |
-| `/kit next` | in a project with a section, starts the pick as `/kit issue <N> --mode <mode>` |
+| `/kit next [<outcome-id>]` | runs `kit-status.py --next` (with `--outcome`), reports the outcomes by state, the pick and why a preference was not used, and starts the pick at once as `/kit issue <N> --mode <mode>` (with `--outcome` whenever the user named an outcome the section knows, `preferred.known`, also when this pick did not use it). In a `MERGE_BY=session` project without a section it says so and continues as `/kit queue`; the owner may answer that the work should go by tier |
+| `/kit issue <N>`, `/kit pr <N>` | start the chain at that issue or PR; both take `--milestone`, `--handover` and `--outcome`, and `/kit issue` also `--mode`. `/kit issue` names a claim or PR of another running chain (`running`) and starts a second chain only on the user's yes; both say so when a `MERGE_BY=session` project has no Outcomes section and the chain goes by tier. After its merge or an exit without one, a `/kit pr` session starts the next issue unless the handover is `none` or `after PR` |
 
 The outcome session is an orchestrator beside the chain, not a replacement: it works the issues of
 one outcome with one fresh subagent per task (build, review, acceptance run), merges them one after
@@ -427,27 +468,27 @@ name before a part of one, so `shop` is `shop.env` and not `shop-site.env`.
 
 Codex is a full host for the kit, not only a worker. The supplement skill in
 `playbook/skills/kit-codex/` runs the `/kit` commands as `$kit` and maps the Claude desktop app's
-session tools to the Codex app's thread tools. `$kit status` is read-only. `$kit issue N` for a
-chosen issue or `$kit next` for the picker starts a fresh issue thread. Supply the registered
-project name outside its checkout. For `MERGE_BY=session`, the default is sequential: the issue
-thread opens the PR and hands off to a fresh PR thread, which owns independent review, fixes,
-acceptance and merge. After verifying the merge on main, it uses the `$kit next` picker and starts
-the next eligible issue in a fresh thread. This also works without a configured milestone.
-Successful no-PR reconcile and integrated-check tasks post evidence, close the issue and
-finish cleanup before selecting a successor. Blocks and failures stop the chain with the
-thread visible for recovery.
+session tools to the Codex app's thread tools. `$kit status` is read-only. `$kit issue N`, `$kit pr N`
+and `$kit next` start the same chain as in Claude Code, with threads in place of sessions: a fresh
+issue thread opens the PR and hands it to a fresh maintainer thread, which owns independent review,
+fixes, acceptance and merge and then starts the next eligible issue in a fresh thread, with or
+without a configured milestone. The briefs state the chain; the supplement only maps the tools and
+checks the launch. Supply the registered project name outside its checkout. A block or a PR that
+ends unmerged leaves its thread visible for recovery, and the chain goes on past it.
 
-A request to stop after the issue ends the chain there. `$kit pr N` remains standalone recovery
-once a PR has no active owner, and `$kit outcome` still starts an outcome orchestrator. Explicit
-`--handover "after PR"` opts into the original parallel workflow. With `MERGE_BY=maintainer`, the
-owner's upstream handover and the maintainer's authority still apply. Successor launches follow the
-user's authorization and available tools, and tasks report the resume command when they cannot
-launch it. Repository rules still govern every task. For projects bootstrapped before this change,
+A request to stop after the issue or after the PR is carried into every prompt and honored.
+`$kit pr N` recovers a PR that has no active owner and continues the chain after its merge, and
+`$kit outcome` starts an outcome orchestrator. The project file's `HANDOVER` applies (default
+`after merge`), and an explicit `--handover "after PR"` or `none` of the user wins. With
+`MERGE_BY=maintainer`, the owner's upstream handover and the maintainer's authority still apply.
+Successor launches follow the user's authorization and available tools, and tasks report the
+resume command when they cannot launch it. Repository rules still govern every task. For projects
+bootstrapped before this change,
 port the `Context economy` and push/merge rules in `AGENTS.md` and the matching `CONTRIBUTING.md`
 paragraph when adopting the flow.
 
-Codex implements directly and names each thread `<project> #N: …`; a successful Kit task archives its own chat after its report and any required handoff.
-Blocked tasks and uncertain handoffs stay visible for recovery. The supplement reads the Claude skill, so link both:
+Codex implements directly and names each thread `<project> #N: …`; a successful Kit task archives its own chat after its report and any required hand-over.
+Blocked, failed and interrupted tasks and uncertain launches stay visible for recovery. The supplement reads the Claude skill, so link both:
 
 ```bash
 ln -s ~/Developer/project-kit/playbook/skills/kit ~/.claude/skills/kit

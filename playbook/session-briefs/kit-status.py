@@ -10,11 +10,27 @@ open lines on the inbox issue, open bundles, open items per tier), the worktrees
 collects what only the owner can resolve.
 
     kit-status.py [project ...] [--json] [--no-issues | --picker | --next] [--milestone NAME]
+                  [--exclude-issue N] [--outcome ID]
 
 Use --next for one compact next-issue decision, or --picker for full candidate data. Both read all
 matching tier or maintainer candidates and their comments and set picker_ok only when selection data
 is available. --milestone NAME overrides the registered filter for one project; "none" removes it.
---next accepts --exclude-issue N for a successor selection.
+--next accepts --exclude-issue N for a successor selection and --outcome ID, which prefers one outcome
+of a project that works by outcomes (below). The decision always has the keys `preferred` and `outcomes`:
+`preferred` is null without --outcome or when the project does not work by outcomes, else
+{id (at most NEXT_TEXT characters), known, used, reason}: known is false when the id is not in the Outcomes
+section, true otherwise; used is true when the pick is an issue of that outcome and false, with the reason
+(unknown id, passed, held, nothing workable, a ship-together group that comes first), when the normal pick
+stays. `outcomes` is null for a project without an Outcomes section (and when its view could not be
+computed: `order` is then "outcomes" and picker_ok false), else the outcomes in the section's order, at
+most NEXT_OUTCOMES of them (the total is counts.outcomes), each {id, sentence, release_critical, status,
+state, open, closed, next, next_action}. `state` is passed, held (the outcome is on hold), in_progress (a
+member issue is closed, has a PR, a worktree or an evidence record) or not_started; `status` is the one
+of the full view; counts.outcome_states has the number of outcomes in each state over all of them, not only
+the listed ones. The pick does not stop at an issue: the issue given with --exclude-issue and an open issue
+that has a branch `issue-N` and no worktree (a leftover claim; counts.leftover_branches counts them, nothing
+deletes one) are passed over like a blocked issue and the pick goes on; in the outcomes' order, where each is
+named in `skipped` with its reason (also for a preferred pick), as in the tier order.
 
 A project argument is the name of an env file (`shop` for shop.env, not for shop-site.env) or, when no file
 has that name, a part of one (several arguments add up); without one all projects are read. Errors (auth,
@@ -33,7 +49,9 @@ script) also gets the outcome view: per outcome its status, issues and next acti
 on and why earlier ones were skipped, the open issues that belong to no outcome, and the rule violations;
 it needs one issue list per outcome label, a lookup of each issue the section names that no list holds, and
 the open issues. When a call fails, `outcomes` is null and an error line says why; such a project gets no
-pick by tier instead. Without a section nothing changes: no further call, the same text and JSON as before.
+pick by tier instead. In the text view the outcome block comes before the issue list. Without a section
+nothing changes: no further call, the same text and JSON as before (only the --next decision has the keys
+`preferred` and `outcomes`, both null).
 Only evidence comments by the project's own accounts count: the login `gh` / `glab` is authenticated as, plus
 the logins of OUTCOME_EVIDENCE_AUTHORS (optional, separated by commas or spaces); a comment in the evidence
 format by anybody else is ignored. When the login cannot be read, `outcomes` is null and an error line says why.
@@ -79,7 +97,13 @@ OPEN_ISSUE_LIMIT = 1000  # open issues listed for the outcome view
 OUTCOME_NOTES_CAP = 100  # issues whose notes are fetched one by one (GitLab); open issues first
 OUTCOME_SHOWN = 5  # skipped candidates, unassigned issues and rules listed in the text block
 NEXT_DETAILS = 5  # samples per diagnostic in the compact decision
+NEXT_OUTCOMES = 25  # outcomes listed in the compact decision; counts.outcomes has the total
+NEXT_TEXT = 200  # characters of free-form tracker text in the compact decision
+FINISH_GROUP = "finishes ship-together group"  # start of outcomes.py's reason for the pick that completes a partly merged group
 NOT_FOUND = re.compile(r"could not resolve to an issue|\b404\b", re.I)  # gh / glab: no such issue
+# a keyword of a description (any case, optional colon) and the '#N' list after it on the same line: "#1", "#1 #2", "#1, #2 and #3"
+REF_KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references):?[ \t]+"
+                         r"(#\d+\b(?:(?:[ \t]*,[ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+|[ \t]+)#\d+\b)*)", re.I)
 OPEN_LINE = re.compile(r"^[ \t]*[-*][ \t]+\[ \](?:[ \t]|$)", re.M)  # an unticked line of the inbox: "- [ ] ..."
 
 # ---------------------------------------------------------------------------------------------
@@ -301,8 +325,12 @@ def issue_flags(comments, has_pr: bool, has_worktree: bool) -> dict:
 
 
 def issue_refs(title: str, body: str, branch: str) -> list:
-    """Issue numbers a PR/MR names: '#N' in title or description, and branches such as issue-N."""
-    refs = {int(n) for n in re.findall(r"(?<![\w&/])#(\d+)\b", f"{title}\n{body or ''}")}
+    """Issue numbers a PR/MR names: the number of a branch such as issue-N, every '#N' of the title, and in the
+    description only the numbers a keyword names (REF_KEYWORD, e.g. 'Closes #12, #13 and #14'). A bare '#N' in the
+    description is prose ('Out of scope: #20') and does not count: it must not start an outcome or hide an issue."""
+    refs = {int(n) for n in re.findall(r"(?<![\w&/])#(\d+)\b", title or "")}
+    for found in REF_KEYWORD.finditer(body or ""):
+        refs |= {int(n) for n in re.findall(r"#(\d+)", found[1])}
     refs |= {int(n) for n in re.findall(r"(?:^|[/_-])issue[-_/]?(\d+)(?![\d])", branch or "")}
     return sorted(refs)
 
@@ -1153,7 +1181,7 @@ def new_result(project):
             "prs_ok": False, "issues_ok": False}
 
 
-def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=False, next_only=False, exclude_issue=None):
+def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=False, next_only=False, exclude_issue=None, prefer=None):
     """Everything for one project. Never raises: problems land in result['errors']."""
     res = new_result(project)
     if picker:
@@ -1165,7 +1193,7 @@ def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=F
     except Exception as exc:  # a bug or surprise in one project must not hide the others
         errors.append(f"{type(exc).__name__}: {exc}")
     if next_only:
-        return compact_next(project, res, milestone_title, exclude_issue)
+        return compact_next(project, res, milestone_title, exclude_issue, prefer)
     return res
 
 
@@ -1362,13 +1390,14 @@ def roadmap_issue_order(roadmap, milestone):
 
 
 def running_chain(result):
-    """One running issue claim without a PR, or an active PR in a session-merge project."""
+    """One running issue claim without a PR, or an active PR in a session-merge project. A parked PR is not
+    active: only the owner releases it, so no chain is at work on it."""
     claims = [wt["number"] for wt in result["worktrees"] if wt["kind"] == "issue" and not wt["pr"]]
     if claims:
         return {"kind": "issue", "number": min(claims)}
     if result["merge_by"] == "session":
         for pr in result["prs"]:
-            if (pr["marker"] or {}).get("kind") not in ("not_merged", "merged"):
+            if not pr.get("parked") and (pr["marker"] or {}).get("kind") not in ("not_merged", "merged"):
                 return {"kind": "pr", "number": pr["number"]}
     return None
 
@@ -1400,17 +1429,115 @@ def next_tier_issue(project, result, milestone_title, exclude_issue, leftover, c
 
 def next_item(item, keys):
     """Project a picker row, limiting free-form tracker text but keeping exact issue URLs."""
-    return {key: clip(item[key], 200) if key in ("title", "reason", "text") else item[key]
+    return {key: clip(item[key], NEXT_TEXT) if key in ("title", "reason", "text") else item[key]
             for key in keys if key in item}
 
 
-def compact_next(project, result, milestone_title, exclude_issue):
-    """One bounded decision, independent of the number of scanned candidates."""
+def started_issues(result) -> set:
+    """Numbers of the issues that have an open PR/MR (one naming them) or an issue worktree."""
+    return {number for pr in result["prs"] for number in pr["refs"]} | {wt["number"] for wt in result["worktrees"] if wt["kind"] == "issue"}
+
+
+def outcome_state(outcome, started) -> str:
+    """What the owner sees of an outcome: passed; held (it is on hold); in_progress (a member issue is closed, has a PR or
+    a worktree, or has an evidence record); else not_started. `status` stays the one of the full view."""
+    if outcome["status"] == "passed":
+        return "passed"
+    if outcome["hold"] is not None:
+        return "held"
+    begun = any(item["state"] == "closed" or item["evidence"] or item["number"] in started for item in outcome["issues"])
+    return "in_progress" if begun else "not_started"
+
+
+def next_outcomes(view, result) -> list:
+    """The outcomes of the view in the section's order, the first NEXT_OUTCOMES of them, one short row each."""
+    started = started_issues(result)
+    return [{"id": outcome["id"], "sentence": clip(outcome["sentence"], NEXT_TEXT), "release_critical": outcome["release_critical"],
+             "status": outcome["status"], "state": outcome_state(outcome, started),
+             "open": sum(item["state"] == "open" for item in outcome["issues"]),
+             "closed": sum(item["state"] == "closed" for item in outcome["issues"]),
+             "next": outcome["next"], "next_action": clip(outcome["next_action"], NEXT_TEXT)}
+            for outcome in view["outcomes"][:NEXT_OUTCOMES]]
+
+
+def outcome_state_counts(view, result) -> dict:
+    """How many of ALL the outcomes of the view are in each state (the list of the decision holds only the first few)."""
+    started = started_issues(result)
+    found = dict.fromkeys(("passed", "held", "in_progress", "not_started"), 0)
+    for outcome in view["outcomes"]:
+        found[outcome_state(outcome, started)] += 1
+    return found
+
+
+def passed_over(leftover, exclude_issue) -> dict:
+    """Issue number -> why the pick goes past it: the issue just handled (--exclude-issue), or an issue that has a branch
+    `issue-N` and no worktree, a leftover claim of a session that ended (nothing here deletes it)."""
+    found = {number: f"leftover branch issue-{number} without a worktree" for number in leftover}
+    if exclude_issue is not None:
+        found[exclude_issue] = "excluded: the issue just handled (--exclude-issue)"
+    return found
+
+
+def skipped_entry(outcome_id, item, reason) -> dict:
+    return {"outcome": outcome_id, "number": item["number"], "title": item["title"], "reason": reason}
+
+
+def next_pick(view, passed):
+    """(pick, skipped) of the outcome view with the issues of `passed` passed over as a blocked issue is: each is named in
+    `skipped` with its reason and the pick goes on to the next workable issue (the walk of outcomes.py, so every other skip
+    rule and the wording of the pick's reason hold). The view itself is not changed."""
+    pick, skipped = view["next"], view["skipped"]
+    if pick is None or pick["number"] not in passed:
+        return pick, skipped
+    marked = [{**outcome, "issues": [{**item, "skip": passed[item["number"]] if item["state"] == "open" and item["skip"] is None
+                                      and item["number"] in passed else item["skip"]} for item in outcome["issues"]]}
+              for outcome in view["outcomes"]]
+    found, skipped = outcomes._walk(marked)
+    if pick["reason"].startswith(FINISH_GROUP) and all(entry["number"] != pick["number"] for entry in skipped):
+        skipped = [skipped_entry(pick["outcome"], pick, passed[pick["number"]]), *skipped]  # a group's pick comes from outside the walk
+    return found, skipped
+
+
+def preferred_pick(view, outcome_id, normal, passed):
+    """(pick, "", passed over) for the outcome the owner prefers: its first workable issue that is not passed over (the
+    outcome view's own skip rules hold), built like the normal pick; else (None, why the preference cannot be used, passed
+    over). The third item lists, as skipped rows, the workable issues of that outcome that were passed over on the way. A
+    partly merged ship-together group is finished first, whatever the preference: its pick (`normal`) stays, and counts as
+    the preferred outcome's when the group belongs to it."""
+    outcome = next((o for o in view["outcomes"] if o["id"] == outcome_id), None)
+    if outcome is None:
+        return None, f"no outcome {outcome_id} in the Outcomes section", []
+    if outcome["status"] == "passed":
+        return None, "the outcome has passed", []
+    if outcome["hold"] is not None:
+        return None, "the outcome is on hold " + (f"until {outcome['hold']}" if outcome["hold"] else "until the owner's word"), []
+    workable = [i for i in outcome["issues"] if i["state"] == "open" and i["skip"] is None]
+    item, skipped = None, []
+    for candidate in workable:
+        if candidate["number"] not in passed:
+            item = candidate
+            break
+        skipped.append(skipped_entry(outcome_id, candidate, passed[candidate["number"]]))
+    if item is None:
+        why = f"#{workable[0]['number']}: {passed[workable[0]['number']]}" if workable else outcome["next_action"]
+        return None, f"nothing workable: {why}", skipped
+    if normal and normal["reason"].startswith(FINISH_GROUP):
+        return ((normal, "", skipped) if normal["outcome"] == outcome_id
+                else (None, f"#{normal['number']} {normal['reason']}, which comes first", []))
+    return {"number": item["number"], "title": item["title"], "url": item["url"], "outcome": outcome_id, "mode": item["mode"],
+            "children": list(item["children"]), "reason": f"first workable issue of the preferred outcome {outcome_id}"}, "", skipped
+
+
+def compact_next(project, result, milestone_title, exclude_issue, prefer=None):
+    """One bounded decision, independent of the number of scanned candidates. `prefer`: the id of the outcome to work
+    first in a project that works by outcomes."""
     view = result.get("outcomes")
     order = "outcomes" if "outcomes" in result else ("maintainer" if project.merge_by == "maintainer" else "tier")
     decision = {"project": project.stem, "name": project.name, "repo": project.repo, "host_cli": project.host_cli,
                 "pr_abbr": project.pr_abbr, "merge_by": project.merge_by, "milestone": result["milestone"],
-                "picker_ok": False, "running": None, "order": order, "next": None, "stop": None}
+                "picker_ok": False, "running": None, "order": order, "preferred": None, "outcomes": None, "next": None}
+    if prefer is not None and order == "outcomes":  # not known to be wrong: nothing can be checked without the view
+        decision["preferred"] = {"id": clip(prefer, NEXT_TEXT), "known": True, "used": False, "reason": "the outcome view is not available (see errors)"}
     errors = result["errors"]
     counts = {"errors": 0}
     pick = None
@@ -1425,22 +1552,32 @@ def compact_next(project, result, milestone_title, exclude_issue):
             decision["picker_ok"] = True
             decision["running"] = running_chain(result)
             if view is not None:
-                pick = view["next"]
-                if pick and (pick["number"] == exclude_issue or pick["number"] in leftover):
-                    decision["stop"] = "current_issue" if pick["number"] == exclude_issue else "leftover_branch"
-                    decision["stop_issue"] = pick["number"]
-                    pick = None
-                counts.update({kind: len(view[kind]) for kind in ("skipped", "unassigned", "violations")})
-                decision["skipped"] = [next_item(row, ("number", "outcome", "reason")) for row in view["skipped"][:NEXT_DETAILS]]
+                passed = passed_over(leftover, exclude_issue)
+                pick, skipped = next_pick(view, passed)
+                if prefer is not None:
+                    chosen, reason, extra = preferred_pick(view, prefer, pick, passed)
+                    known = any(outcome["id"] == prefer for outcome in view["outcomes"])
+                    decision["preferred"] = {"id": clip(prefer, NEXT_TEXT), "known": known, "used": chosen is not None, "reason": clip(reason, NEXT_TEXT)}
+                    pick = chosen or pick
+                    seen = {(entry["outcome"], entry["number"]) for entry in skipped}
+                    skipped = skipped + [entry for entry in extra if (entry["outcome"], entry["number"]) not in seen]
+                decision["outcomes"] = next_outcomes(view, result)
+                counts.update({kind: len(view[kind]) for kind in ("outcomes", "unassigned", "violations")})
+                counts["skipped"] = len(skipped)
+                counts["leftover_branches"] = len(leftover & {item["number"] for outcome in view["outcomes"] for item in outcome["issues"]
+                                                              if item["state"] == "open"})
+                counts["outcome_states"] = outcome_state_counts(view, result)
+                decision["skipped"] = [next_item(row, ("number", "outcome", "reason")) for row in skipped[:NEXT_DETAILS]]
                 decision["violations"] = [next_item(row, ("kind", "text")) for row in view["violations"][:NEXT_DETAILS]]
             else:
                 counts.update(dict.fromkeys(("inbox", "untiered", "pr", "blocked", "question", "in_progress", "leftover_branch"), 0))
+                counts["leftover_branches"] = len(leftover & {issue["number"] for issue in result["issues"]})
                 pick = next_tier_issue(project, result, milestone_title, exclude_issue, leftover, counts)
     if pick:
         decision["next"] = next_item(pick, ("number", "title", "url", "mode", "outcome", "reason"))
     counts["errors"] = len(errors)
     decision["counts"] = counts
-    decision["errors"] = [clip(error, 200) for error in sorted(errors)[:NEXT_DETAILS]]
+    decision["errors"] = [clip(error, NEXT_TEXT) for error in sorted(errors)[:NEXT_DETAILS]]
     return decision
 
 
@@ -1532,6 +1669,9 @@ def render_text(results, items) -> str:
                 out.append(f"    #{pr['number']:<5} {clip(pr['title'], 56):<56}  ci {pr['ci']:<7} {clip(pr['marker_label'], 48)}{flags}  [{pr['branch']}]")
         elif res["prs_ok"]:
             out.append(f"  {abbr}s: none open")
+        if res.get("outcomes"):
+            out.append(f"  Outcomes ({res['outcomes']['source'] or '?'})")
+            out += [f"    {line}" for line in outcome_lines(res["outcomes"])]
         if res["issues"]:
             out.append(f"  Issues ({len(res['issues'])})")
             for issue in res["issues"]:
@@ -1544,9 +1684,6 @@ def render_text(results, items) -> str:
                 out.append(f"    #{issue['number']:<5} {clip(issue['title'], 60):<60}  {', '.join(tags)}")
         elif res["issues_ok"]:
             out.append("  Issues: none open")
-        if res.get("outcomes"):
-            out.append(f"  Outcomes ({res['outcomes']['source'] or '?'})")
-            out += [f"    {line}" for line in outcome_lines(res["outcomes"])]
         if res.get("intake"):
             out.append("  Intake")
             out += [f"    {line}" for line in intake_lines(res["intake"])]
@@ -1581,11 +1718,14 @@ def main(argv=None) -> int:
     issue_mode.add_argument("--next", action="store_true", help="print a compact next-issue decision as JSON for one project")
     parser.add_argument("--milestone", help="override the milestone with --picker or --next for one project; 'none' removes the filter")
     parser.add_argument("--exclude-issue", type=int, help="exclude the just-handled issue from --next")
+    parser.add_argument("--outcome", help="prefer this outcome (its id) in --next: its first workable issue, else the normal pick")
     args = parser.parse_args(argv)
     if args.milestone is not None and not (args.picker or args.next):
         parser.error("--milestone requires --picker or --next")
     if args.exclude_issue is not None and (not args.next or args.exclude_issue < 1):
         parser.error("--exclude-issue requires --next and a positive issue number")
+    if args.outcome is not None and (not args.next or not args.outcome.strip()):
+        parser.error("--outcome requires --next and an outcome id")
 
     root = config_root()
     names = list(args.projects)
@@ -1611,7 +1751,8 @@ def main(argv=None) -> int:
     if args.next:
         if len(projects) != 1:
             parser.error("--next requires a single project")
-        result = collect_project(projects[0], now, lock_dir=lock_dir, picker=True, next_only=True, exclude_issue=args.exclude_issue)
+        result = collect_project(projects[0], now, lock_dir=lock_dir, picker=True, next_only=True, exclude_issue=args.exclude_issue,
+                                 prefer=args.outcome.strip() if args.outcome is not None else None)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(projects)) as pool:
