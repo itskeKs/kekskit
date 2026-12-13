@@ -92,7 +92,9 @@ an issue.
   of its own. A line in a blocker category is never dismissed. Nothing disappears without a trace.
 - **A review looks at the change.** The fresh reviewer covers the diff and the code the diff calls or
   whose behaviour it changes. Anything beyond that is reported only in a blocker category, as a
-  security or data-loss defect, or as a core-journey step a user cannot finish.
+  security or data-loss defect, or as a core-journey step a user cannot finish. A risky change
+  (migrations, permissions, money, authentication, backup and restore, security) gets a second,
+  independent reviewer in parallel.
 - **A grown backlog is consolidated once, with your yes.** `/kit consolidate` starts a session that
   proposes, read-only, where each open tier 3 issue goes: into an existing bundle, into a new collected
   issue (three or more of one class or flow), as a duplicate, kept, or closed as obsolete. You see the

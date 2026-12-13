@@ -97,7 +97,10 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
   follow-up issue or the open bundle of the class, created with the list before the first branch.
 - A fresh review covers the {{HOST_PR_ABBR}}'s diff and the code the diff calls or whose behaviour it
   changes. A finding outside that is reported only when it falls in a blocker category, is a
-  security or data-loss defect, or is a step of a core journey that a user cannot finish.
+  security or data-loss defect, or is a step of a core journey that a user cannot finish. For a
+  risky change (migrations, permissions, money, authentication, backup and restore, security) a
+  second fresh reviewer runs in parallel with the same prompt, blind to the first; the session
+  reads both verdicts.
 - Three rounds, then freeze: a round is a fresh review of the open {{HOST_PR_ABBR}} plus the push that
   fixes its findings; the implementer's own verifier pass before the {{HOST_PR_ABBR}} does not count.
   After the third review the scope is frozen: only findings in the blocker categories ({{BLOCKER_CATEGORIES}}), red CI, a failed
