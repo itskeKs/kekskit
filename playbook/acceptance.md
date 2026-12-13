@@ -70,8 +70,9 @@ The brief is below. Two lessons from the pilot are already built into it:
 
 ### When it runs
 
-- **Per PR with user check `agent`:** The session that merges the PR (as a rule the issue session
-  that opened it, in the special case a maintainer session) starts it on the state of the PR before
+- **Per PR with user check `agent`:** The session that merges the PR (as a rule the maintainer
+  session that the issue session handed it to, in the parallel chain the issue session that opened
+  it) starts it on the state of the PR before
   the merge, as soon as the fresh review has no open finding left. Its result comes as a comment on
   the PR: for each point of the user check passed or failed, plus the findings. Nothing is merged
   without a passed user check.

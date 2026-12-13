@@ -2,8 +2,10 @@
 name: kit
 description: >
   Run when the user invokes /kit. Works on the project whose checkout the chat runs in: /kit status
-  shows its open PRs, issues, worktrees and locks and what needs the owner; /kit next, /kit issue <N>
-  and /kit pr <N> start a detached issue or maintainer session for it; /kit bug <text> and
+  shows its open PRs, issues, worktrees and locks and what needs the owner; /kit next [<outcome-id>],
+  /kit issue <N> and /kit pr <N> start a detached issue or maintainer session, the first link of a
+  chain that goes on by itself (the issue session hands its PR to a fresh maintainer session, which
+  merges it and starts the next issue; /kit next picks by outcome); /kit bug <text> and
   /kit feat <text> draft the issue from a sentence, create it after the owner's OK and start its
   session; /kit triage starts the detached session that empties the project's inbox of recorded
   findings; /kit consolidate starts, on the owner's word, the one-off session that proposes and then
@@ -25,6 +27,15 @@ session needs `<project>`: a unique part of the file name (e.g. `shop`) or a pat
 kit, a launcher chat) `/kit status` covers all projects and every other command needs `<project>`.
 Never ask the user which project they mean while the chat is inside a checkout.
 
+The work runs as a chain of sessions, each with an empty context. By default an issue session takes
+one issue to an open PR and hands the PR to a fresh maintainer session, which reviews, fixes and
+merges it and then starts the issue session for the next issue, so one issue is in progress at a
+time (`/kit issue` names the other timings). The chain keeps going past an issue or PR that ends
+blocked or unmerged (the session records the reason on the issue or PR) and ends only when the
+picker has no issue left, its data is incomplete, or another chain is running.
+`/kit next`, `/kit issue <N>` and `/kit pr <N>` each start the chain at one link; this chat never
+runs a link itself.
+
 Everything you write into files, issues, PRs or briefs is English; answer the user in the
 language they use. Keep this chat small: run the scripts, start sessions, report in a few lines.
 Never read a brief into the chat except to pass it as a prompt, never paste script output
@@ -44,15 +55,18 @@ verbatim, never do the project work here.
    with CI state, review decision and "taken over by maintainer" where others committed to one, and
    only the owner's issues: report those PRs as waiting, never as a running chain. When the
    project's JSON has `outcomes` (an `## Outcomes` section in its `docs/roadmap.md`,
-   `MERGE_BY=session`), also report per outcome its status and next action, the next pick, the number of unassigned
-   issues and the rule violations; the last two also appear under "Needs you", as the kinds `rule`
-   and `unassigned`.
+   `MERGE_BY=session`), lead with the outcomes, right after "Needs you": per outcome its status
+   (passed, partially evidenced, not started, blocked or failed; a held outcome says so in its next
+   action), how many of its issues are closed, and its next action; then the next pick, the number
+   of unassigned issues and the rule violations (the last two also appear under "Needs you", as
+   the kinds `rule` and `unassigned`). Leave the milestone's issue list out there and name an
+   issue only where it needs the owner or is an outcome's next action.
 3. If the user wants to know which sessions are running, call `list_sessions` and match titles
    starting with "Issue" or "Maintainer" or names `issue-*`/`maint-*`/`outcome-*`; do not guess.
 4. End with the one or two commands that make sense next (e.g. `/kit next`, `/kit pr <N>` for a
    "Not merged" PR whose reason is gone, `/kit triage` when the inbox holds 15 or more open lines).
 
-## `/kit issue <N> [--milestone T] [--handover "after merge"|"after PR"] [--mode implement|reconcile|check]`
+## `/kit issue <N> [--milestone T] [--handover "after merge"|"after PR"|none] [--mode implement|reconcile|check] [--outcome <id>]`
 
 `--mode` says what the session does with the issue: build it (`implement`, the default), check
 whether the work is already there and close or cut the issue (`reconcile`), or run the parent's
@@ -62,6 +76,25 @@ any errors for its project. When it is listed as
 unassigned, or its skip reason is a hold, an open required issue, an integrated check waiting for its
 children or an incomplete ship-together partner, tell the owner that and start only on an explicit
 yes. Without `--mode`, take the issue's mode from the view.
+
+`--milestone` and `--handover` override the project file for this chain. In the default relay
+(`--handover "after merge"`) the issue session takes the issue to an open PR and hands that PR to
+a fresh maintainer session, which merges it and starts the issue session for the next issue, one
+issue at a time; `none` makes the chain a single link (the PR still goes to a maintainer session,
+which merges it and starts nothing), and `after PR` is the parallel chain, in which the issue
+session starts its successor once its PR is open and reviews and merges the PR itself. `--milestone none` only removes
+the milestone filter of the next-issue pick; it no longer ends the chain. `--outcome <id>` prefers
+that outcome all along the chain; `fill-brief.py` accepts it only with `after merge` and in a
+project with an Outcomes section, and refuses it otherwise.
+
+Before step 1, run `python3 KIT/playbook/session-briefs/kit-status.py --next` as `/kit next` step 1
+does and read only `picker_ok`, `running`, `outcomes` and `merge_by`. When `running` names a claim
+or an active PR that is not issue #N's own (a claim of #N, or a PR that closes or references #N),
+another chain is at work: say so with its kind and number, and start only on the user's explicit
+yes, which makes this a second chain. If `picker_ok` is false, the check cannot be made: report
+its errors and start only on the user's yes as well. When `merge_by` is `session` and `outcomes` is
+`null`, add one line to the reply of step 5: the project has no outcomes, the chain goes by tier,
+and `/kit queue` sets them up. That line blocks nothing.
 
 1. Run `python3 KIT/playbook/session-briefs/fill-brief.py issue <N> [options] --out <scratchpad>/kit-brief.md`
    (outside a checkout: `issue <project> <N>`). If it exits non-zero, show its one-line reason
@@ -81,31 +114,68 @@ yes. Without `--mode`, take the issue's mode from the view.
 The brief follows the project's `MERGE_BY`. With `maintainer` the session hands its PR over to the
 maintainer instead of merging it and posts no comment on the issue or the PR.
 
-## `/kit next`
+## `/kit next [<outcome-id>]`
+
+Starts the chain at the next due issue. `<outcome-id>` prefers that outcome: the chain stays with it
+while it has a workable issue and then follows the normal order by itself. When an outcome is
+finished the chain goes on with the next one.
 
 1. Run `python3 KIT/playbook/session-briefs/kit-status.py --next` (plus `<project>` outside
-   a checkout). Pass an explicit `--milestone` override as one literal argument. If `picker_ok`
-   is false, report the bounded `errors` and `counts.errors` and stop.
+   a checkout, and `--outcome <id>` when the user named an outcome). Pass an explicit
+   `--milestone` override as one literal argument. If `picker_ok` is false, report the bounded
+   `errors` and `counts.errors` and stop.
 2. If `running` names an issue claim without a PR or an active PR, say so with its number and
    stop unless the user explicitly asks for a parallel chain. An open PR with a latest marker
-   of "Not merged" or "Merged" does not count as running. In maintainer mode, open PRs wait
-   for the maintainer.
-3. Use the single returned `next` issue and mode. For Outcomes, report its outcome and mode
-   and the reasons in `skipped`. If there is no pick, report why using `counts`, `stop`,
-   and any `skipped` or `violations` samples, then end. A stop of `leftover_branch` identifies
-   an issue with an orphaned claim branch in `stop_issue`.
-4. Continue as `/kit issue <N>` with the returned mode and pass the effective milestone to the
-   brief as `--milestone` (use `--milestone none` for JSON `null`). The pick
-   already includes its Outcomes eligibility, so skip the separate Outcomes lookup for a
-   manually chosen issue. Keep the claim and duplicate checks.
+   of "Not merged" or "Merged", or with the label `parked`, does not count as running. In
+   maintainer mode, open PRs wait for the maintainer.
+3. Report in a few lines, never the JSON. When `outcomes` is a list, name the outcomes grouped by
+   `state` (in progress, not started, passed, held; for those in progress the closed and open
+   issues and `next_action`), a `status` of blocked or failed where an outcome has one, the pick
+   (`next`) with its outcome and mode and the reasons in `skipped`, the `preferred.reason` when
+   `preferred.used` is false, and, when `counts.unassigned` is above zero, that that many issues
+   carry no outcome label and `/kit queue` places them. When `outcomes` is `null` and `merge_by`
+   is `session`, the project has no outcomes yet: say so and continue as `/kit queue` (it drafts
+   the section and the labels, and nothing is written or started before the owner's yes); when the
+   owner answers that the work should go by tier, use the returned tier pick instead. With
+   `merge_by` `maintainer` there are no outcomes and nothing changes.
+4. If there is no pick (`next` is null), report why using `counts` and any `skipped` or
+   `violations` samples, and for outcomes whether every outcome has passed (from
+   `counts.outcome_states`, not from the listed `outcomes`, which may be cut short) or nothing is
+   workable and how many issues are unassigned, then end. With or without a pick, name
+   `counts.leftover_branches` when it is above zero: open issues with a branch `issue-N` but no
+   worktree, the leftover of an aborted session, which the pick passes over (in the outcomes'
+   order it names them in `skipped`) until the owner removes the branch.
+5. Otherwise start at once as `/kit issue <N>` with the returned mode, the effective milestone as
+   `--milestone` (use `--milestone none` for JSON `null`) and, when the user named an outcome,
+   `preferred.known` is true and the project's handover is `after merge`, `--outcome <id>`, also
+   when `preferred.used` is false at this pick: the preference then carries along the chain. With
+   `preferred.known` false, report `preferred.reason` and go on without a preference. The pick
+   already includes its Outcomes eligibility, so skip the separate Outcomes lookup for a manually
+   chosen issue, and step 2 stands for the `running` check of `/kit issue`. Keep the claim and
+   duplicate checks.
 
-## `/kit pr <N>`
+## `/kit pr <N> [--milestone T] [--handover "after merge"|"after PR"|none] [--outcome <id>]`
 
-Same as `/kit issue`, with `fill-brief.py maintainer <N>`, `name: maint-<N>`, title
+Same as `/kit issue`, with `fill-brief.py maintainer <N>` (it takes `--milestone`, `--handover` and
+`--outcome` as `/kit issue` does), `name: maint-<N>`, title
 "<project> #<issue>: review PR <N>" where `<issue>` is the issue the PR closes or references
 (`gh pr view <N> --json body` / `glab mr view <N>`: `Closes #` or `Refs #`; without one, use
 "<project>: review PR <N>"), and background "Maintainer session for
-<project> PR <N>, started with /kit for a PR no session works on any more." Start it only for a PR
+<project> PR <N>, started with /kit for a PR no session works on any more." Of the check before
+`/kit issue` step 1 it keeps only the line on outcomes: a maintainer session finishes a PR that is
+already there, and its "Next issue" starts nothing while another chain runs. When the PR's latest
+push or comment is less than two hours old and it carries no "Not merged" comment, the session's
+step 1 would take it for a PR a session still works on and end. If the PR closes or references an
+issue, ask the user once whether the session that last pushed to it, usually its issue session,
+has ended or was aborted (after a failed hand-over the issue session's report says that it has
+ended). On a yes, add the hand-over facts read from the host,
+`--from-issue <the issue the PR closes or references> --head <the PR's head SHA> --base <the PR's target branch>`
+(`gh pr view <N> --json headRefOid,baseRefName,body` / `glab mr view <N> -F json`: `sha`,
+`target_branch`, `description`); they render the hand-over paragraph that lifts the two-hour rule,
+with every `MERGE_BY` and every handover. On a no, and for a PR that names no issue (the facts
+need one, so there is nothing to ask), start nothing and say when the two hours are over. After its merge, or
+after an exit without one ("Not merged"), the session continues the chain and starts the issue session for the next issue, unless the handover (the
+option or the project file) is `none` or `after PR`. Start it only for a PR
 that carries a "Not merged" comment, has no live session, or that the user names explicitly. With
 `MERGE_BY=maintainer` the brief is the one-round PR session (fixes, merges `origin/<main>` into the
 branch, pushes once, never merges, posts nothing): start it for a PR under "Waiting for maintainer"
@@ -203,9 +273,11 @@ follows the project's template and rules, get the owner's OK, create it, and sta
    makes the create fail. The issue is still the owner's own, opened without an assignee, so
    `/kit next` can pick it. Take the number from the output, delete the scratch file, and post the
    issue link.
-5. Ask in one line whether to start it now; on yes, continue as `/kit issue <N>` (one chain per
-   project: if a chain is running, say so and leave the issue for `/kit next`). With several
-   drafts, create all, start only the first.
+5. Ask in one line whether to start it now; on yes, continue as `/kit issue <N>` (it starts the
+   chain at that issue, and the chain then goes on in the picker's order). Its `running` check
+   applies: if another chain is running, say so; a second chain starts only on the user's explicit
+   yes, and otherwise the picker takes the issue in its turn. With several drafts, create all,
+   start only the first.
 
 ## `/kit init [<repo-path>]`
 
@@ -273,7 +345,8 @@ labels are the maintainer's there. It only drafts: nothing is written before the
    GitLab `glab issue update N --label … --unlabel …`). The section itself is a change to
    `docs/roadmap.md` and goes the project's normal way: create the issue `docs(roadmap): add the
    outcomes section` as `/kit feat` step 4 does (the section verbatim under "Proposed change", User
-   check: none) and start it with `/kit issue <N>`. The owner's yes on the draft covers creating
+   check: none) and start it with `/kit issue <N>` (the chain then goes on by the new section after
+   its merge; `--handover none` ends it there). The owner's yes on the draft covers creating
    the issue. The owner may also commit the section directly instead.
 
 ## Rules
@@ -284,7 +357,9 @@ labels are the maintainer's there. It only drafts: nothing is written before the
 - An issue is created only after the owner has seen the full draft and said yes.
 - `/kit scripts` only searches and lists: it changes nothing in the repository, and an issue for a
   script goes through the same full draft and yes.
-- One chain per project at a time unless the user asks for a parallel chain (`--handover "after PR"`).
+- One chain per project at a time. `/kit next` and `/kit issue` name a running claim or PR
+  (`running`) and start a second chain only on the user's explicit yes; `--handover "after PR"` is
+  the parallel chain. `/kit next`, `/kit issue` and `/kit pr` each start one chain.
 - `/kit queue` only drafts and lists: it changes nothing until the owner has seen the section, the
   labels and the open questions and said yes. `/kit outcome` and `/kit queue` are never used for
   `MERGE_BY=maintainer`.

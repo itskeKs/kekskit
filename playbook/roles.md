@@ -43,21 +43,21 @@ Two skills from EvilFreelancer's rpa-skills (MIT, installed under `~/.claude/ski
 
 ## Four roles, one session per task
 
-The Claude issue session owns its issue from claim to merge. In the default Codex chain the
-issue task opens the PR and a fresh PR task takes ownership for review, fixes and merge. After
-confirming the merge it starts the next eligible issue in a fresh task. Both workflows use the
-[issue brief](session-briefs/issue-session.md) and an independent reviewer who sees only the
-worktree path and issue and PR numbers. The [maintainer brief](session-briefs/maintainer-session.md)
-also serves manual recovery of a PR with no active owner. A recovery task ends with its PR.
-See [workflow.md](workflow.md), "One session, one task".
+In the default chain, in Claude Code and in Codex alike, the issue session takes its issue to an
+open PR and hands the PR to a fresh maintainer session, which owns it for review, fixes and merge
+and then starts the session for the next issue. The [issue brief](session-briefs/issue-session.md)
+and the [maintainer brief](session-briefs/maintainer-session.md) describe the two sessions, and the
+reviewer is an independent agent who sees only the worktree path and issue and PR numbers. The
+maintainer brief also serves the manual recovery of a PR with no active owner (`/kit pr N`), which
+continues the chain the same way. Only in the parallel chain (`after PR`) does the issue session
+review and merge its own PR. See [workflow.md](workflow.md), "One session, one task".
 
-Several issue sessions may run in parallel as long as their issues do not touch the same files; a shared test database serialises them via the lock, projects with isolated test resources do not need that. The merges run one after the other under a short merge lock that encloses only updating and merging. The triage session is the third: it empties the inbox of recorded findings into issues and bundles with a tier, changes no code and merges nothing; the issue sessions only record what they find ([workflow.md](workflow.md), "Findings: record first, triage later"). The outcome session is the fourth, for a project that works by outcomes ([workflow.md](workflow.md), "Working by outcomes"): one session for one outcome, started by `/kit outcome <id>`; it is the orchestrator described above, working beside the chain of issue sessions. It never writes code, tests or reviews itself. Each build, each review round and each acceptance run is a fresh subagent on a cheaper model, a review sees only the worktree path and the numbers, and the session commits the subagents' work, pushes its issues' branches, opens their PRs and merges them one at a time, after the fresh review, with green CI and a passed user check, under the merge lock. It posts the evidence of each issue and ends when the outcome has passed or nothing in it can be worked ([outcome-session.md](session-briefs/outcome-session.md)).
+In the default chain one issue is in progress at a time; several issue sessions run in parallel only in the parallel chain or in chains the owner starts, as long as their issues do not touch the same files. A shared test database serialises them via the lock, projects with isolated test resources do not need that. The merges run one after the other under a short merge lock that encloses only updating and merging. The triage session is the third: it empties the inbox of recorded findings into issues and bundles with a tier, changes no code and merges nothing; the issue sessions only record what they find ([workflow.md](workflow.md), "Findings: record first, triage later"). The outcome session is the fourth, for a project that works by outcomes ([workflow.md](workflow.md), "Working by outcomes"): one session for one outcome, started by `/kit outcome <id>`; it is the orchestrator described above, working beside the chain of issue sessions. It never writes code, tests or reviews itself. Each build, each review round and each acceptance run is a fresh subagent on a cheaper model, a review sees only the worktree path and the numbers, and the session commits the subagents' work, pushes its issues' branches, opens their PRs and merges them one at a time, after the fresh review, with green CI and a passed user check, under the merge lock. It posts the evidence of each issue and ends when the outcome has passed or nothing in it can be worked ([outcome-session.md](session-briefs/outcome-session.md)).
 
 | Role | Commit | Push | Open PR | Merge |
 |---|---|---|---|---|
-| Issue session | yes | own branch only | yes | Claude and the opt-in parallel Codex workflow merge their own PR under the review and CI rules |
-| PR task (default Codex chain) | on the assigned PR branch | PR branch only, one push per round | no | assigned PR, after fresh review, with green CI, under the merge lock |
-| Maintainer session (manual recovery) | on the PR branch (fixes, conflict resolution) | PR branch only, one push per round | rarely | the PR it took over, under the same rules |
+| Issue session | yes | own branch only | yes | default chain: never, it hands its PR over; parallel chain (`after PR`): its own PR under the review and CI rules |
+| Maintainer session (default chain: handed a PR by an issue session; also manual recovery, `/kit pr`) | on the PR branch (fixes, conflict resolution) | PR branch only, one push per round | no | the PR it owns, after fresh review, with green CI, under the merge lock; then it starts the next issue session |
 | Outcome session (one per outcome, started by `/kit outcome`) | the subagents' work, on the branch of each of its issues | the branches of its issues only, one push per round | yes, for each issue of its outcome | its issues' PRs, one at a time, after fresh review, green CI and a passed user check, under the merge lock |
 | Triage session (started by the owner, `/kit triage`) | no | never | never | never; it writes to the issue tracker only, on a cheap model ([triage-session.md](session-briefs/triage-session.md)) |
 | Consolidation session (started by the owner, once, `/kit consolidate`) | no | never | never | never; it writes to the issue tracker only, and only after the owner's yes ([consolidate-session.md](session-briefs/consolidate-session.md)) |
