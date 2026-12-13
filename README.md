@@ -49,8 +49,8 @@ with Codex, on GitHub or GitLab.
   you, how many issues were opened and closed in the last seven days, how full the inbox is and how
   many issues are open per tier. `/kit next` starts the chain at the next eligible issue (by outcome
   where the project has them, and `/kit next <outcome>` prefers one); `/kit issue N` and `/kit pr N`
-  start it at one issue or one pull request. `/kit bug <text>` turns
-  a sentence into an issue and starts its session. `/kit triage` empties the inbox.
+  start it at one issue or one pull request. `/kit bug <text>` and `/kit feat <text>` turn a
+  sentence into an issue and start its session. `/kit triage` empties the inbox.
   `/kit consolidate` merges a grown tier 3 backlog, once and only after your yes. `/kit scripts`
   lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes
   of a backlog for your yes, and `/kit outcome <id>` starts the session that works one of them. The
@@ -100,7 +100,7 @@ an issue.
   issue (three or more of one class or flow), as a duplicate, kept, or closed as obsolete. You see the
   list and say yes; only then it creates each target, verifies it and closes the members with a
   comment that points to it. Blocker issues, issues with a migration, an open question, a pull
-  request or work in progress, and the inbox are never merged.
+  request or work in progress, issues that belong to an outcome, and the inbox are never merged.
 - **What repeats becomes a script, after you said yes.** A session that runs the same procedure of
   several commands by hand that an earlier session already ran records it as a line with the class
   `repeat`. The triage run turns it into an issue and asks you "Build this script?"; `/kit status`
