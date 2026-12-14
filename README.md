@@ -1,10 +1,70 @@
-# keks(k)it
+<p align="center">
+  <img src="assets/banner.svg" width="100%"
+       alt="keks(k)it: one issue, one session, fresh review, acceptance from the user's side">
+</p>
+
+<p align="center">
+  <b>An agent skill and a repository kit for Claude Code and Codex.</b><br>
+  Coding agents take your issues from the backlog to a merged pull request. You decide, not babysit.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-c4803a"></a>
+  <img alt="Agent hosts: Claude Code and Codex" src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex-4b2a18">
+  <img alt="Code hosts: GitHub and GitLab" src="https://img.shields.io/badge/hosts-GitHub%20%C2%B7%20GitLab-4b2a18">
+  <img alt="Skill: /kit" src="https://img.shields.io/badge/skill-%2Fkit-c4803a">
+</p>
+
+<p align="center">
+  <a href="#how-a-change-travels">How it works</a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#a-sensible-routine">Routine</a> ·
+  <a href="#the-commands">Commands</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#read-more">Read more</a>
+</p>
 
 You have a software project. You want coding agents to do the work: pick up an issue, implement it,
 test it, get it reviewed, merge it, and move on to the next one. You want to decide, not to babysit.
 
-keks(k)it gives your repository the files and the routine for that. It works with Claude Code or
-with Codex, on GitHub or GitLab.
+**keks(k)it** (repository `kekskit`) gives your repository the files and the routine for that: a
+working contract for agents, the `/kit` skill, a bootstrap script, a playbook and session briefs.
+It works with Claude Code or with Codex, on GitHub or GitLab.
+
+| | |
+| --- | --- |
+| **What it is** | A skill (`/kit` in Claude Code, `$kit` in Codex), a bootstrap script, a playbook and session briefs |
+| **Use it when** | Agents should work a backlog issue by issue, with a review by a fresh agent and a check from the user's side before every merge |
+| **Agent hosts** | Claude Code, Codex |
+| **Code hosts** | GitHub (`gh`) and GitLab (`glab`), self-hosted GitLab included |
+| **What it changes** | It copies files into your repository with `bootstrap.sh`. Nothing existing is overwritten, and `--dry-run` shows the result first |
+| **License** | MIT |
+
+> [!TIP]
+> **Are you an agent?** Read [AGENTS.md](AGENTS.md) first. It holds the rules and where to read, and
+> [onboarding.md](onboarding.md) is the recipe for setting up a repository, step by step. In short:
+> clone the kit, run `make doctor`, preview both installers with `--dry-run` and show the owner the
+> result before the real run. Never overwrite an existing file, and leave every login to the owner.
+
+## How a change travels
+
+```mermaid
+flowchart LR
+    issue(["Issue with a tier"]) --> work["Issue session<br/>implements and tests"]
+    work --> pr(["Pull or merge request"])
+    pr --> maint["Maintainer session<br/>owns review through merge"]
+    maint --> review["Fresh reviewer<br/>reads the change"]
+    maint --> accept["Acceptance agent<br/>never sees the code"]
+    review --> merge{{"Merge"}}
+    accept --> merge
+    merge -- "starts the next issue" --> issue
+    review -. "findings outside the scope" .-> inbox[("Inbox and bundles")]
+    accept -.-> inbox
+    inbox -. "triage files what is urgent" .-> issue
+```
+
+By default one issue is in progress at a time, each in a fresh session. What a review or an acceptance run
+finds outside the issue's scope is written down once and does not become an issue each time.
 
 ## What it does
 
@@ -45,17 +105,51 @@ with Codex, on GitHub or GitLab.
 - **Repositories that someone else merges.** With `MERGE_BY=maintainer` in the project file, a
   session hands its pull request over to the maintainer instead of merging it, posts no comment on
   their issues or pull requests, and stops when the maintainer pushes to it.
-- **`/kit` in Claude Code, `$kit` in Codex.** `/kit status` shows what is running and what waits for
-  you, how many issues were opened and closed in the last seven days, how full the inbox is and how
-  many issues are open per tier. `/kit next` starts the chain at the next eligible issue (by outcome
-  where the project has them, and `/kit next <outcome>` prefers one); `/kit issue N` and `/kit pr N`
-  start it at one issue or one pull request. `/kit bug <text>` and `/kit feat <text>` turn a
-  sentence into an issue and start its session. `/kit triage` empties the inbox.
-  `/kit consolidate` merges a grown tier 3 backlog, once and only after your yes. `/kit scripts`
-  lists what sessions keep doing by hand and could be a script. `/kit queue` drafts the outcomes
-  of a backlog for your yes, and `/kit outcome <id>` starts the session that works one of them. The
-  sessions themselves run as Claude Code sessions or as Codex threads. Successful Codex tasks
-  archive their own chats after any required hand-over.
+- **`/kit` in Claude Code, `$kit` in Codex.** One skill starts the work, shows where it stands and
+  keeps the backlog in shape. See [The commands](#the-commands).
+
+## A sensible routine
+
+You type the commands in a chat inside the checkout of your project, not in the kit (`/kit` in
+Claude Code, `$kit` in Codex).
+
+An issue is one piece of work that becomes one pull request. An outcome is one sentence about what a
+user can do afterwards. It groups several issues through the `## Outcomes` section of the roadmap
+and the label `outcome:<id>`, and it is done only when all its issues are closed and a user check
+has passed. See [workflow.md](playbook/workflow.md#working-by-outcomes), "Working by outcomes".
+
+1. **Once per project: `/kit queue`.** Read the drafted Outcomes section and the labels, and say
+   yes. From then on every issue belongs to an outcome. This is not for projects with
+   `MERGE_BY=maintainer`, and a project without the section keeps working by tier.
+2. **Every day: `/kit status`, then `/kit next`.** Deal with "Needs you" first: blocked issues,
+   questions for you, pull requests marked "Not merged". `/kit next` then starts the chain at the
+   next due issue, and the chain goes on by itself after each merge.
+3. **In between: `/kit bug <text>` or `/kit feat <text>`,** when you notice something. It drafts
+   the issue, waits for your OK and starts its session.
+4. **Now and then: `/kit triage`,** when `/kit status` shows 15 or more open inbox lines or five
+   pull requests were merged since the last triage run.
+
+Everything else (`/kit issue N`, `/kit pr N`, `/kit outcome <id>`, `/kit consolidate`,
+`/kit scripts`) is for special cases: when `/kit status` points at it or you want to step in at one
+place.
+
+## The commands
+
+| Command | What it does |
+| --- | --- |
+| `/kit init` | Registers a project. |
+| `/kit status` | Shows what is running and what waits for you, how many issues were opened and closed in the last seven days, how full the inbox is and how many issues are open per tier. |
+| `/kit next` | Starts the chain at the next eligible issue, by outcome where the project has them. `/kit next <outcome>` prefers one. |
+| `/kit issue N`, `/kit pr N` | Start the chain at one issue or one pull request. |
+| `/kit bug <text>`, `/kit feat <text>` | Turn a sentence into an issue and start its session. |
+| `/kit triage` | Empties the inbox. |
+| `/kit consolidate` | Merges a grown tier 3 backlog, once and only after your yes. |
+| `/kit scripts` | Lists what sessions keep doing by hand and could be a script. |
+| `/kit queue` | Drafts the outcomes of a backlog for your yes. |
+| `/kit outcome <id>` | Starts the session that works one outcome. |
+
+In Codex the same commands start with `$kit`. The sessions themselves run as Claude Code sessions or
+as Codex threads. Successful Codex tasks archive their own chats after any required hand-over.
 
 ## Findings, bundles and the inbox
 

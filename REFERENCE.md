@@ -177,6 +177,7 @@ doctor.sh                 read-only check of the machine against the requirement
 .agents/skills/kit        symlink to playbook/skills/kit-codex, the same for $kit in Codex
 onboarding.md             the recipe for a new project
 Makefile                  make test, make docs-check and make doctor for the kit itself
+assets/banner.svg         the banner at the top of README.md
 playbook/
   workflow.md             the path of a change from roadmap to merge
   roles.md                owner, orchestrator, Codex worker, subagents, acceptance agent
