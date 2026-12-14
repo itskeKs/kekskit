@@ -82,6 +82,8 @@ After each merge, if the inbox (`projects[0].intake.inbox.open_lines` of the vie
 
 Keep your context small: reports, not diffs in full; read hunks only where a verdict points. When it passes about half of your window, finish the issue in hand (merged, released or exited), then start a fresh outcome session for the same outcome (`python3 <KIT_PATH>/playbook/session-briefs/fill-brief.py outcome <PROJECT_FILE> <OUTCOME> --out <scratch file>`, started with `start_session` as `/kit outcome` does, then detached) and end: everything it needs is in the tracker and the roadmap.
 
+If the app refuses that start (the Claude desktop app starts a session only on a turn the owner began, and a session that this brief started has none), you do this and nothing else. You do not call `start_session` again and propose no session: no `start_session` with `initiation: "own_initiative"` and no other card, because a session started from a card cannot be detached and keeps waking this one with its whole context. You delete the scratch brief and finish your report as usual; that is not waiting for the owner, the turn ends with the report. The report says that the app refused the start (it starts sessions only on the owner's own turn), names the outcome and `/kit outcome <id>`, which resumes the work, says that the closing question and that command are two ways to the same start and the owner uses only one of them, and ends with one closing question, alone on its last line and the only question in the report: `Start the session for outcome <id>?`. If the owner answers yes in this chat (the button sends that answer, and that turn is the owner's, so the app allows the start), you first check as `/kit outcome` does in its step 2 that nothing took the outcome meanwhile (no issue chain and no other outcome session of the project is running, and the outcome is not `passed`), then fill in the brief again as above, start the session with `start_session` as above (`initiation: "user_asked"`), detach it with `detach_session` and its `sessionId`, delete the scratch brief and answer in one or two lines with the session link; if the check fails, you say in one line what took the outcome and start nothing. On a no, or no answer, you do nothing further. A failure of the start that is not this refusal is reported with `/kit outcome <id>`.
+
 ## 10. End
 
 You end when the outcome is `passed`; or when no issue of it is workable (report each skip reason and the decisions asked); or through a fixed exit of the issue brief. You never start the next outcome: the report names it and `/kit outcome <id>`.
@@ -92,11 +94,11 @@ Worktrees of merged or closed {{HOST_PR_ABBR}}s, scratch files, processes and ac
 
 ## 12. Final report
 
-At most 25 lines: the outcome's evidence table (issue and {{HOST_PR_ABBR}}, candidate SHA, evidence link, observed, blocker, next action, status); the outcome status from `kit-status.py`; decisions asked and answered; findings recorded where; the triage run or not; the next outcome; leftovers.
+At most 25 lines: the outcome's evidence table (issue and {{HOST_PR_ABBR}}, candidate SHA, evidence link, observed, blocker, next action, status); the outcome status from `kit-status.py`; decisions asked and answered; findings recorded where; the triage run or not; the next outcome; leftovers; after a refused start, the closing question as the last line.
 
 ## 13. Never
 
 - Push to the main branch; merge without green CI on the merged SHA, a fresh review without an open finding and a passed user check; start an issue the view skips or that belongs to another outcome.
 - Create an umbrella issue or a status, plan, evidence or handover file; edit the roadmap outside a {{HOST_PR_ABBR}}; label an issue into an outcome yourself (`{{OUTCOME_LABEL_PREFIX}}…`), except the new issues of an integrated check.
-- Resume a subagent for another task or run one on your own model; let a subagent push or merge.
+- Resume a subagent for another task or run one on your own model; let a subagent push or merge; propose a session as a card instead of the one closing question of section 9.
 - Enter credentials; touch production ({{PRODUCTION_TABOOS}}).

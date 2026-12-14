@@ -101,7 +101,9 @@ finds outside the issue's scope is written down once and does not become an issu
   ends unmerged stays visible with its reason, and the chain goes on with the next workable issue.
   `/kit next`, `/kit issue N` and `/kit pr N` each start it. The project file can instead start
   the successor as soon as a pull request is open (`HANDOVER=after PR`, parallel) or not at all
-  (`none`).
+  (`none`). In Codex the chain then goes on by itself. The Claude desktop app starts a session only
+  on your own turn, so there each hand-over takes one click of yours, on the one question the
+  finishing session ends its report with.
 - **Repositories that someone else merges.** With `MERGE_BY=maintainer` in the project file, a
   session hands its pull request over to the maintainer instead of merging it, posts no comment on
   their issues or pull requests, and stops when the maintainer pushes to it.
@@ -123,7 +125,8 @@ has passed. See [workflow.md](playbook/workflow.md#working-by-outcomes), "Workin
    `MERGE_BY=maintainer`, and a project without the section keeps working by tier.
 2. **Every day: `/kit status`, then `/kit next`.** Deal with "Needs you" first: blocked issues,
    questions for you, pull requests marked "Not merged". `/kit next` then starts the chain at the
-   next due issue, and the chain goes on by itself after each merge.
+   next due issue, and the chain goes on after each merge: by itself in Codex, and in the Claude
+   desktop app with your click on the question the finishing session ends its report with.
 3. **In between: `/kit bug <text>` or `/kit feat <text>`,** when you notice something. It drafts
    the issue, waits for your OK and starts its session.
 4. **Now and then: `/kit triage`,** when `/kit status` shows 15 or more open inbox lines or five

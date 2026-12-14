@@ -1132,6 +1132,135 @@ class FillBriefTest(unittest.TestCase):
                 for key in keys[settings["kind"]]:
                     self.assertNotIn(f"<{key}>", text)
 
+    # --- a start that the app refuses ---
+
+    def test_a_refused_start_ends_in_one_closing_question_and_never_in_a_card(self):
+        """The Claude desktop app refuses start_session in a session that another session started: every render that
+        names a start says what to do then, once, and a render that starts no session says none of it."""
+        section_text = {}
+        silent = []
+        for settings, text in self.every_issue_and_maintainer_render():
+            issue = settings["kind"] == "issue"
+            own_chain = settings["merge_by"] == "maintainer" or settings["handover"] == "after PR"
+            starts = issue or (settings["merge_by"] == "session" and settings["handover"] == "after merge")
+            with self.subTest(**settings):
+                self.assertEqual("`start_session`" in text, starts)  # which renders start a session at all
+                for needle in ("## A refused start", 'initiation: "own_initiative"', "two ways to the same start",
+                               "`Start the session for issue #<n>?`", "no `start_session` with"):
+                    self.assertEqual(needle in text, starts, needle)
+                if not starts:
+                    silent.append(settings)
+                    self.assertNotIn("closing question", text)
+                    continue
+                self.assertEqual(text.count("## A refused start"), 1)
+                self.assertEqual("Start the maintainer session for PR <PR_NO>?" in text, issue)  # the hand-over of the issue session
+                self.assertEqual("the question is for the first of them" in text, issue and own_chain)  # two refusals, one question
+                rule = section(text, "## A refused start")
+                section_text[settings["kind"]] = flat(rule)
+                # every step that starts a session points at the rule, and nothing else in the render names the tool
+                for line in text.replace(rule, "").splitlines():
+                    if "`start_session`" in line:
+                        self.assertIn('the section "A refused start" with this', line)
+                # the steps that report, end and forbid name it too
+                self.assertIn('its last line is the closing question' if issue else "the closing question is the last line of the report", text)
+                self.assertIn('Propose a session as a card' if issue else 'or propose it as a card (section "A refused start")', text)
+                if issue:
+                    self.assertIn("the owner's yes to the closing question of a refused start", text)  # step 19 answers it
+        self.assertEqual({(s["kind"], s["merge_by"], s["handover"]) for s in silent},
+                         {("maintainer", "maintainer", h) for h in HAND_OVERS} | {("maintainer", "session", "after PR"), ("maintainer", "session", "none")})
+        for kind, rule in section_text.items():
+            with self.subTest(kind=kind):
+                for needle in ("You do not call `start_session` again and propose no session: no `start_session` with `initiation: \"own_initiative\"` and no other card",
+                               "A session started from a card cannot be detached", "wakes it with its whole context",
+                               "You delete the scratch brief and finish your remaining steps and your report as usual. That is not waiting for the owner: the turn ends with the report.",
+                               "The report says that the app refused the start (it starts sessions only on the owner's own turn), names the",
+                               "the closing question and that command are two ways to the same start and the owner uses only one of them",
+                               "The report ends with one closing question, alone on its last line and the only question in the report, which the app renders as a button",
+                               "If the owner answers yes in this chat (the button sends that answer, and that turn is the owner's, so the app allows the start), you first check that nothing took the",
+                               "no worktree `<repo>-issue-<n>` and no branch `issue-<n>` exists", "same command, same options",
+                               'start the session with `start_session` as', '(`initiation: "user_asked"`)',
+                               "detach it with `detach_session` and its `sessionId`, delete the scratch brief and answer in one or two lines with the session link",
+                               "you say in one line what took the", "start nothing.",
+                               "On a no, or no answer, you do nothing further. A failure of the start that is not this refusal is handled as"):
+                    self.assertIn(needle, rule)
+        # the issue session also hands a PR over and checks it before it starts the maintainer session
+        for needle in ("for a hand-over `Start the maintainer session for PR <PR_NO>?`", "its head is unchanged since the hand-over",
+                       "no review worktree `<repo>-review-<PR_NO>` exists, which is how step 1 of the maintainer session sees another session on it"):
+            self.assertIn(needle, section_text["issue"])
+        self.assertNotIn("Start the maintainer session", section_text["maintainer"])  # the maintainer session starts only issue sessions
+
+    def test_each_step_that_starts_a_session_names_its_successor_and_the_command_that_resumes_the_chain(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        relay = self.run_script("issue", "demo", "7").stdout
+        parallel = self.run_script("issue", "demo", "7", "--handover", "after PR").stdout
+        maintainer = self.run_script("maintainer", "demo", "42").stdout
+        pointer = 'you follow the section "A refused start" with this %s as the successor (command `%s`)'
+        for text, expected in ((relay, [("maintainer session", "/kit pr <PR_NO>"), ("issue session", "/kit next")]),
+                               (parallel, [("issue session", "/kit issue N"), ("maintainer session", "/kit pr M")]),
+                               (maintainer, [("issue session", "/kit next")])):
+            for successor, command in expected:
+                self.assertIn(pointer % (successor, command), text)
+        self.assertEqual(parallel.count(pointer % ("issue session", "/kit issue N")), 1)
+        self.assertNotIn("/kit issue N`)", relay + maintainer)
+        # the hand-over facts of `/kit pr` stay for every way that the maintainer session is started
+        self.assertIn("In all these cases the report also says that this session has ended, with the issue number, the head SHA and the target branch you read back",
+                      flat(relay))
+        self.assertIn("If the start fails in any other way, the report says that the PR is open and ready for review, that you gave it up and no session works on it, and that `/kit pr <PR_NO>` continues the chain", flat(relay))
+        self.assertIn("If the start fails in any other way, the report names the issue and `/kit next`, which resumes the chain.", flat(relay))
+        self.assertNotIn("If the start fails,", relay + parallel + maintainer)
+
+    def test_the_briefs_that_start_no_session_know_nothing_of_a_refused_start(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        for text in (self.run_script("triage", "demo").stdout, self.run_script("consolidate", "demo").stdout):
+            self.assertNotIn("`start_session`", text)
+            self.assertNotIn("own_initiative", text)
+            self.assertNotIn("closing question", text)
+
+    def test_the_outcome_session_that_starts_its_own_continuation_asks_one_closing_question_when_the_start_is_refused(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        self.write_roadmap(ROADMAP_WITH_OUTCOMES)
+        text = flat(self.run_script("outcome", "demo", "checkout").stdout)
+        for needle in ("If the app refuses that start", 'no `start_session` with `initiation: "own_initiative"` and no other card',
+                       "cannot be detached and keeps waking this one", "that is not waiting for the owner, the turn ends with the report",
+                       "the closing question and that command are two ways to the same start and the owner uses only one of them",
+                       "ends with one closing question, alone on its last line and the only question in the report: `Start the session for outcome <id>?`",
+                       "as `/kit outcome` does in its step 2 that nothing took the outcome meanwhile",
+                       '(`initiation: "user_asked"`), detach it with `detach_session` and its `sessionId`, delete the scratch brief and answer in one or two lines with the session link',
+                       "if the check fails, you say in one line what took the outcome and start nothing", "On a no, or no answer, you do nothing further.",
+                       "propose a session as a card instead of the one closing question of section 9"):
+            self.assertIn(needle, text)
+
+    def test_the_docs_state_the_one_click_of_the_desktop_app_and_what_codex_does_instead(self):
+        workflow = flat(WORKFLOW.read_text())
+        for needle in ("the app refuses `start_session` there", "takes one click of the owner in the Claude desktop app; in Codex `create_thread` is not refused, and the chain goes on by itself",
+                       "ends its report with a closing question alone on the last line", "two ways to the same start, of which the owner uses one",
+                       'A session never proposes the session as a card (`start_session` with `initiation: "own_initiative"`): a session started from a card cannot be detached',
+                       "a start that the Claude desktop app refuses is handled as the last paragraph of this section says"):
+            self.assertIn(needle, workflow)
+        skill = flat(KIT_SKILL.read_text())
+        self.assertIn("that goes on by itself in Codex and with one click of the owner per hand-over in the Claude desktop app", skill)
+        self.assertNotIn("a chain that goes on by itself", skill)
+        self.assertIn("so each hand-over takes one click of the owner", skill)
+        self.assertIn("Sessions propose no card for it.", skill)
+        codex = flat(CODEX_SKILL.read_text())
+        self.assertIn('The briefs\' section "A refused start" is the Claude desktop app\'s: `create_thread` is not refused', codex)
+        for path in ("README.md", "REFERENCE.md", "onboarding.md"):
+            with self.subTest(path=path):
+                self.assertRegex(flat((ROOT / path).read_text()), r"one click|click of")
+        template = flat((ROOT / "kit" / "common" / "AGENTS.md").read_text())
+        for needle in ("In Codex a session starts its successor itself", "refuses the start in a session that another session started",
+                       "proposes no session as a card", "`Start the session for issue #<n>?`", "`Start the maintainer session for {{HOST_PR_ABBR}} <PR_NO>?`"):
+            self.assertIn(needle, template)
+        # the closing questions read the same in the briefs and in the contract that projects receive
+        issue = flat((BRIEFS / "issue-session.md").read_text())
+        for question in ("`Start the session for issue #<n>?`", "`Start the maintainer session for {{HOST_PR_ABBR}} <PR_NO>?`"):
+            self.assertIn(question, issue)
+            self.assertIn(question, template)
+
     # --- rules that several briefs, the skills and the docs state together ---
 
     def renders_by_handover(self, kind, number, *args):

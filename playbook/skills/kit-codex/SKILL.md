@@ -43,7 +43,9 @@ are not Codex tools. The mapping:
 
 The chain itself (issue task, hand-over to a fresh maintainer task, merge, "Next issue") is the
 briefs'. Wherever a brief starts a session, follow its hand-over and "Next issue" sections with
-the tools above, and read `/kit` in the briefs as `$kit`.
+the tools above, and read `/kit` in the briefs as `$kit`. The briefs' section "A refused start" is
+the Claude desktop app's: `create_thread` is not refused on a turn the owner did not begin, so a Codex
+task starts its successor itself and ends its report with no closing question for it.
 
 - **List sessions:** match the project path and the issue/PR, not just a number
   in a title. Paginate history when needed; an absent entry on one page is not

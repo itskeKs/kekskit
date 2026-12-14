@@ -208,7 +208,12 @@ successor. The outcome session of a project whose
 `docs/roadmap.md` has an `## Outcomes` section works one outcome, and every task inside it
 (a build, a review round, an acceptance run) is one fresh subagent. The next issue gets a new session
 with an empty context, never the same chat and never a fork of it: every further task in the same
-chat pays for the whole previous history on every step. The session that owns the open {{HOST_PR_ABBR}}
+chat pays for the whole previous history on every step. In Codex a session starts its successor
+itself. The Claude desktop app starts a session only on the owner's own turn and refuses the start
+in a session that another session started: that session proposes no session as a card (one started
+from a card cannot be detached and keeps waking its proposer) and ends its report with one
+closing question, `Start the session for issue #<n>?` (for a hand-over `Start the maintainer
+session for {{HOST_PR_ABBR}} <PR_NO>?`), whose yes starts it. The session that owns the open {{HOST_PR_ABBR}}
 stays with it until merge or a fixed exit. It never waits for the owner; a {{HOST_PR_ABBR}} that
 needs the owner is left with a "Not merged" comment, and
 a maintainer session that the owner starts by hand finishes it, like any other {{HOST_PR_ABBR}} that no

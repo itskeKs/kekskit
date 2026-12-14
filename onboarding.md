@@ -269,9 +269,11 @@ session, which reviews, fixes and merges it and then starts the issue session fo
 so one issue at a time is in progress. The templates are in
 [playbook/session-briefs/](playbook/session-briefs/) (`<KIT_PATH>` in the templates is the kit's
 local path, because the playbook does not live in the project). The owner starts only the
-beginning of a chain, and the chain goes on past an issue that is released as blocked or a PR/MR
-that ends unmerged, until the picker has no issue left, its data is incomplete or another chain is
-running ([Workflow](playbook/workflow.md), "One session, one task"). `HANDOVER` in the project file
+beginning of a chain (in the Claude desktop app, which starts a session only on the owner's own turn,
+the owner also clicks once per hand-over, on the closing question a session ends its report with; in
+Codex the chain goes on by itself), and the chain goes on past an issue that is released as blocked
+or a PR/MR that ends unmerged, until the picker has no issue left, its data is incomplete or another
+chain is running ([Workflow](playbook/workflow.md), "One session, one task"). `HANDOVER` in the project file
 sets the timing: `after merge` (the default) is the chain above; with `after PR` the issue session
 starts its successor as soon as its own PR/MR is open and reviews and merges that PR/MR itself, so
 issues overlap; `none` starts no successor. Start with `after merge`; switch to `after PR` once the
@@ -350,7 +352,13 @@ predecessor's location.
 The owner starts it from a new, empty chat, never from the chat in which they are planning: the app
 wakes a session's starter with its whole context at the end of each of that session's turns, and
 a full planning chat pays for that again for every finished session. Every session therefore
-detaches from its starter first thing with `detach_session` (it is in the briefs). For the
+detaches from its starter first thing with `detach_session` (it is in the briefs). The app also
+refuses `start_session` in a session that another session started (it starts sessions only on the
+owner's own turn). Such a session proposes no session as a card, because one started from a card
+cannot be detached, and ends its report with one closing question, `Start the maintainer session
+for PR 42?` or `Start the session for issue #17?`, which the app renders as a button: each
+hand-over takes one click of the owner, and the command the report names (`/kit pr 42`,
+`/kit next`) is the other way to the same start, of which only one is used. For the
 project sessions only the connectors and plugins the project needs should be switched on;
 every MCP server pays its tool list in every step of every session.
 In the terminal a session names the next issue or the PR/MR in its report, and the owner copies the

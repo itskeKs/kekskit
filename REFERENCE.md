@@ -43,7 +43,12 @@ The project key `HANDOVER` can start the successor as soon as the PR is open or 
 Before the merge of a PR with a user check, a blind acceptance agent
 without code access tries the user check. Per milestone it runs over all core journeys, and the
 owner accepts the result. A maintainer session that the owner starts (`/kit pr N`) recovers a PR
-with no active owner and continues the chain the same way.
+with no active owner and continues the chain the same way. In Codex each successor is started by
+the session that ends; the Claude desktop app starts a session only on a turn the owner began and
+refuses the start in every session that another session started, so there each hand-over takes one
+click of the owner: the session ends its report with one closing question, which the app renders as
+a button, and never proposes the session as a card (a session started from a card cannot be
+detached). The command (`/kit next`, `/kit pr N`) is the other way to the same start.
 Merges run one at a time under a short lock, so CI has checked exactly what lands.
 
 In a repository where someone else merges (an upstream project we contribute to), the project file
@@ -68,7 +73,9 @@ acceptance), [session-briefs/](playbook/session-briefs/) (the session prompts).
 - Claude Code or the Codex app; both run the whole process. In Claude Code the `/kit` skill starts
   detached sessions with the desktop app's session tools; in Codex the supplement skill runs the
   same commands as `$kit` and starts threads (see [Working with Codex](#working-with-codex)). In a
-  terminal you paste the filled brief into a new chat instead.
+  terminal you paste the filled brief into a new chat instead. In the Claude desktop app each
+  hand-over of a chain takes one click of the owner (see [How it works](#how-it-works)); in Codex the
+  chain goes on by itself.
 - Optional: ShellCheck or Docker, for the shell lint in `make test`.
 
 The briefs expect the following on your machine. The kit ships the first two, which only Claude
@@ -229,7 +236,7 @@ the defaults, and a project file that does not name a key with a default gets th
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `MILESTONE` | `none` | Title of the milestone the next issue is picked from, or `none`: no milestone filter. It only filters; it does not end the chain (an outcomes project ignores it). `--milestone` on `/kit issue`, `/kit pr` and `fill-brief.py` overrides it for one chain |
-| `HANDOVER` | `after merge` | The chain. `after merge`: the relay, one issue in progress at a time; the issue session hands its open PR to a fresh maintainer session, which merges it or ends it without a merge and then starts the session for the next issue. `after PR`: the parallel chain; the issue session starts its successor as soon as its PR is open and reviews and merges its own PR. `none`: no successor; with `MERGE_BY=session` the PR still goes to a maintainer session, which merges it and starts nothing. Anything else is an error that names the project file. `--handover` overrides it for one chain |
+| `HANDOVER` | `after merge` | The chain. `after merge`: the relay, one issue in progress at a time; the issue session hands its open PR to a fresh maintainer session, which merges it or ends it without a merge and then starts the session for the next issue. `after PR`: the parallel chain; the issue session starts its successor as soon as its PR is open and reviews and merges its own PR. `none`: no successor; with `MERGE_BY=session` the PR still goes to a maintainer session, which merges it and starts nothing. In the Claude desktop app each start of a successor takes one click of the owner (see [How it works](#how-it-works)). Anything else is an error that names the project file. `--handover` overrides it for one chain |
 | `INBOX_ISSUE` | none, must be set | Number of the project's one standing inbox issue, without `#`. Needed by the issue, maintainer, triage and consolidate briefs, except with `MERGE_BY=maintainer`, where nothing is recorded on the tracker |
 | `INBOX_LABEL` | `inbox` | Label of the inbox issue |
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |

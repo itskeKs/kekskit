@@ -4,8 +4,9 @@ description: >
   Run when the user invokes /kit. Works on the project whose checkout the chat runs in: /kit status
   shows its open PRs, issues, worktrees and locks and what needs the owner; /kit next [<outcome-id>],
   /kit issue <N> and /kit pr <N> start a detached issue or maintainer session, the first link of a
-  chain that goes on by itself (the issue session hands its PR to a fresh maintainer session, which
-  merges it and starts the next issue; /kit next picks by outcome); /kit bug <text> and
+  chain (the issue session hands its PR to a fresh maintainer session, which merges it and starts
+  the next issue; /kit next picks by outcome) that goes on by itself in Codex and with one click of
+  the owner per hand-over in the Claude desktop app; /kit bug <text> and
   /kit feat <text> draft the issue from a sentence, create it after the owner's OK and start its
   session; /kit triage starts the detached session that empties the project's inbox of recorded
   findings; /kit consolidate starts, on the owner's word, the one-off session that proposes and then
@@ -34,7 +35,12 @@ time (`/kit issue` names the other timings). The chain keeps going past an issue
 blocked or unmerged (the session records the reason on the issue or PR) and ends only when the
 picker has no issue left, its data is incomplete, or another chain is running.
 `/kit next`, `/kit issue <N>` and `/kit pr <N>` each start the chain at one link; this chat never
-runs a link itself.
+runs a link itself. In Codex the chain goes on by itself from there. In the Claude desktop app the
+app starts a session only on the owner's own turn and refuses the start in a session that another
+session started, so each hand-over takes one click of the owner: the session ends its report with a
+closing question (`Start the maintainer session for PR <N>?`, `Start the session for issue #<N>?`)
+that the app renders as a button, and the command (`/kit pr <N>`, `/kit next`) is the other way to
+the same start; the owner uses one of the two. Sessions propose no card for it.
 
 Everything you write into files, issues, PRs or briefs is English; answer the user in the
 language they use. Keep this chat small: run the scripts, start sessions, report in a few lines.
@@ -109,7 +115,7 @@ and `/kit queue` sets them up. That line blocks nothing.
 4. Right after the start, call `detach_session` with the new session's id, so this chat is not
    woken by its turns (the brief also detaches itself; doing both is fine).
 5. Delete the scratch brief file. Reply in one or two lines: the session link
-   (`[Issue #<N>](#<sessionId>)`), that it runs on its own, and that `/kit status` shows progress.
+   (`[Issue #<N>](#<sessionId>)`), that it runs on its own (the app asks for one click at each hand-over to the next session), and that `/kit status` shows progress.
 
 The brief follows the project's `MERGE_BY`. With `maintainer` the session hands its PR over to the
 maintainer instead of merging it and posts no comment on the issue or the PR.
@@ -174,7 +180,7 @@ ended). On a yes, add the hand-over facts read from the host,
 `target_branch`, `description`); they render the hand-over paragraph that lifts the two-hour rule,
 with every `MERGE_BY` and every handover. On a no, and for a PR that names no issue (the facts
 need one, so there is nothing to ask), start nothing and say when the two hours are over. After its merge, or
-after an exit without one ("Not merged"), the session continues the chain and starts the issue session for the next issue, unless the handover (the
+after an exit without one ("Not merged"), the session continues the chain and starts the issue session for the next issue (in the Claude desktop app once the owner has clicked its closing question), unless the handover (the
 option or the project file) is `none` or `after PR`. Start it only for a PR
 that carries a "Not merged" comment, has no live session, or that the user names explicitly. With
 `MERGE_BY=maintainer` the brief is the one-round PR session (fixes, merges `origin/<main>` into the
