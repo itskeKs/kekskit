@@ -1,9 +1,9 @@
-# project-kit
+# keks(k)it
 
 You have a software project. You want coding agents to do the work: pick up an issue, implement it,
 test it, get it reviewed, merge it, and move on to the next one. You want to decide, not to babysit.
 
-project-kit gives your repository the files and the routine for that. It works with Claude Code or
+keks(k)it gives your repository the files and the routine for that. It works with Claude Code or
 with Codex, on GitHub or GitLab.
 
 ## What it does
@@ -157,7 +157,7 @@ for every item, prints the fix for each gap and changes nothing.
 
 1. Clone the kit and check your machine.
    ```bash
-   git clone git@github.com:itskeKs/project-kit.git ~/Developer/project-kit
+   git clone git@github.com:itskeKs/kekskit.git ~/Developer/project-kit
    ```
    ```bash
    cd ~/Developer/project-kit && make doctor

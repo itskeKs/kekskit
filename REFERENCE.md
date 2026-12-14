@@ -110,7 +110,7 @@ If you use other tooling for these pieces, provide equivalents before you start 
 1. Clone the kit. Any path works for `bootstrap.sh`; the docs and the `/kit` skill assume
    `~/Developer/project-kit`. Install the policy and the agents once per machine.
    ```bash
-   git clone git@github.com:itskeKs/project-kit.git ~/Developer/project-kit
+   git clone git@github.com:itskeKs/kekskit.git ~/Developer/project-kit
    cd ~/Developer/project-kit && ./install-global.sh
    ```
    `make doctor` then checks the machine against [Requirements](#requirements): it prints one line
