@@ -13,6 +13,7 @@ test: ## Test both bootstrap hosts, the global installer and the scripts; check 
 	python3 tests/test_fill_brief.py
 	python3 tests/test_kit_status.py
 	python3 tests/test_outcomes.py
+	python3 tests/test_check_hygiene.py
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck bootstrap.sh install-global.sh doctor.sh tests/test_bootstrap.sh tests/test_install_global.sh tests/test_doctor.sh kit/*/protect.sh kit/common/scripts/checks.sh; \
 	elif docker info >/dev/null 2>&1; then \
@@ -21,5 +22,6 @@ test: ## Test both bootstrap hosts, the global installer and the scripts; check 
 		printf '%s\n' 'shellcheck not installed and docker not running — skipped'; \
 	fi
 
-docs-check: ## Check documentation links outside the host-specific templates
+docs-check: ## Check doc links (outside the host templates), invisible characters and personal home paths
 	python3 kit/common/scripts/check_docs.py --root . --exclude kit/github/ --exclude kit/gitlab/
+	python3 kit/common/scripts/check_hygiene.py --root .

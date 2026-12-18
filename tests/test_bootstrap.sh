@@ -92,7 +92,7 @@ for host in github gitlab; do
     fi
     output=$(bootstrap "$target" --host "$host")
 
-    for required in AGENTS.md .codex/hooks.json scripts/check_docs.py Makefile; do
+    for required in AGENTS.md .codex/hooks.json scripts/check_docs.py scripts/check_hygiene.py scripts/checks.sh Makefile; do
         assert_file "$target/$required"
     done
     [[ -L "$target/CLAUDE.md" ]] || fail "$host: CLAUDE.md is not a symlink"
@@ -292,6 +292,10 @@ for host in github gitlab; do
     # Only the disposable bootstrapped repository is staged for the link checker.
     git -C "$target" add -A
     (cd "$target" && python3 scripts/check_docs.py) || fail "$host: bootstrapped docs check failed"
+    (cd "$target" && python3 scripts/check_hygiene.py > "$TEST_ROOT/hygiene.log" 2>&1) || \
+        fail "$host: bootstrapped hygiene check failed: $(cat "$TEST_ROOT/hygiene.log")"
+    grep -Fq 'python3 scripts/check_hygiene.py --check unicode' "$target/scripts/checks.sh" || \
+        fail "$host: scripts/checks.sh does not run the unicode hygiene check"
     (cd "$target" && python3 -B scripts/test_agent_rules.py >/dev/null 2>&1) || fail "$host: agent-rule tests failed"
 done
 

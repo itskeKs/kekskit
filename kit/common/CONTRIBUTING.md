@@ -60,7 +60,8 @@ When a DB-bound Makefile target owns `TESTDB_LOCK`, call it without acquiring th
 Projects with no test database delete this section and the `TESTDB_LOCK` block in the Makefile.
 
 The pre-commit hook (`.githooks/pre-commit` → `scripts/checks.sh`) always checks Markdown
-links and also runs `make -s lint` when the Makefile defines a `lint` target.
+links and invisible characters in tracked text files, and also runs `make -s lint` when the
+Makefile defines a `lint` target.
 
 ## Making a change
 

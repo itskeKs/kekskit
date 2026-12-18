@@ -158,7 +158,7 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
 | `make test` | agent rules, then {{TEST_CMD}} (takes {{SUITE_DURATION}}) |
 | `make test-agent-rules` | paired rule parity, `CLAUDE.md` symlink and Codex hook contracts (no DB) |
 | `make docs-check` | relative links in all Markdown outside `docs/archive/` |
-| `make hooks` | enables `.githooks/pre-commit` (lint when a `lint` target exists, docs link check) |
+| `make hooks` | enables `.githooks/pre-commit` (lint when a `lint` target exists, docs link check, invisible-character check) |
 
 CI (`{{HOST_CI_FILE}}`) runs the same on every {{HOST_PR}}. A red job is fixed, not skipped.
 Do not bypass the hook to land code. <!-- proven -->

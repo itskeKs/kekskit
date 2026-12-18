@@ -202,7 +202,7 @@ kit/common/               files for every repository, with {{PLACEHOLDERS}}
   docs/                   skeleton: roadmap, architecture, feature status, ADRs, operations,
                           acceptance journeys
   features/               Gherkin guide
-  scripts/                link checker, rule test, pre-commit checks
+  scripts/                link checker, hygiene check, rule test, pre-commit checks
   .codex/                 hook that attaches the generated rules to Codex sessions
   .githooks/              pre-commit hook, enabled with make hooks
 kit/github/repo/.github/  issue template, PR template, tests-on-PR workflow, release image (GHCR)
@@ -211,7 +211,8 @@ kit/gitlab/repo/          .gitlab-ci.yml with a release job, issue and MR templa
 kit/gitlab/protect.sh     protected main branch, "Pipelines must succeed", approvals, via glab api
 kit/gitlab/cli.md         every gh command of the process and its glab counterpart
 tests/                    test_bootstrap.sh, test_install_global.sh, test_doctor.sh,
-                          test_fill_brief.py, test_kit_status.py, test_outcomes.py
+                          test_fill_brief.py, test_kit_status.py, test_outcomes.py,
+                          test_check_hygiene.py
 ```
 
 ## Placeholders
@@ -538,6 +539,11 @@ the triage run, the review scope, the consolidation run) a project does this, in
 5. The project file `~/.config/project-kit/briefs/<project>.env` needs no new key. Check with
    `playbook/session-briefs/fill-brief.py check <project>`.
 
+The hygiene check (`scripts/check_hygiene.py`) reaches a project the same way: copy the file from
+`kit/common/scripts/` and add the line `python3 scripts/check_hygiene.py --check unicode || status=1`
+after the `check_docs.py` line in `scripts/checks.sh`. Run `python3 scripts/check_hygiene.py` once
+before, and fix what it finds or `--exclude` it deliberately.
+
 `git -C <KIT_PATH> diff <old>..HEAD -- kit/common kit/github kit/gitlab` shows exactly these copied
 files, where `<old>` is the kit commit the project was last synchronised with. A project with a
 grown tier 3 backlog then runs `/kit consolidate` once, in a chat in its checkout; the session
@@ -549,9 +555,9 @@ proposes first and changes nothing before the owner's yes.
 make test
 ```
 
-runs six suites. `tests/test_bootstrap.sh` bootstraps both hosts into a temp directory. It checks
+runs seven suites. `tests/test_bootstrap.sh` bootstraps both hosts into a temp directory. It checks
 files, the symlink, placeholders, default-branch detection, no overwriting and idempotence. On the
-result it runs the link checker and the rule test. `tests/test_install_global.sh` runs
+result it runs the link checker, the hygiene check and the rule test. `tests/test_install_global.sh` runs
 `install-global.sh` against temporary home directories. It checks a fresh install, that a second run
 changes nothing, that an existing agent file or `CLAUDE.md` content is kept, that `--dry-run`
 creates nothing and bad arguments. It never touches your real `~/.claude`.
@@ -563,15 +569,35 @@ printed.
 briefs, the intake keys and the sentences of the findings rules in the briefs.
 `tests/test_kit_status.py` covers `kit-status.py` offline, with fake `gh` and `glab`, including the
 intake numbers and the outcome view. `tests/test_outcomes.py` covers `outcomes.py`: the section
-format and its refusals, the evidence records and the pick with its skip reasons. ShellCheck
-then runs over the shell scripts, directly if installed or through Docker, else it is skipped.
+format and its refusals, the evidence records and the pick with its skip reasons.
+`tests/test_check_hygiene.py` covers `check_hygiene.py` on strings and throwaway directories: every
+code point class, the joiner and byte order mark exceptions, each home path form and the
+placeholders, `--check` and `--exclude`, binary files, symlinks, the git-tracked file set, and that
+`checks.sh` fails on an invisible character. ShellCheck then runs over the shell scripts, directly if
+installed or through Docker, else it is skipped.
 
 ```bash
 make docs-check
 ```
 
 checks the relative links in the kit. It skips `kit/github/` and `kit/gitlab/`, whose links resolve
-only in a bootstrapped repository; `test_bootstrap.sh` covers those.
+only in a bootstrapped repository; `test_bootstrap.sh` covers those. It then runs
+`kit/common/scripts/check_hygiene.py` over every tracked file of the kit, those directories
+included. The script has two checks, `--check unicode` and `--check paths` (both by default):
+
+- `unicode` flags invisible and direction-changing code points, the kind that hide an instruction
+  from a reader but not from an agent: zero-width characters, a byte order mark anywhere but at the
+  start of a file, the soft hyphen, bidirectional controls and the Tag block. Variation selectors
+  pass, and so does a zero-width joiner or non-joiner between two visible non-ASCII characters
+  (emoji sequences, Indic and Persian text).
+- `paths` flags personal home paths (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`) with a
+  concrete name; placeholders such as `<name>` or `$USER` pass.
+
+It reads the files git tracks, or all files when the directory is no repository, skips files that
+are not UTF-8 and symlinks, and takes `--exclude PREFIX` like `check_docs.py`. A finding is
+`path:line: message` with the code point as `U+XXXX` and its column, never the character itself. The
+pre-commit gate `scripts/checks.sh` of a bootstrapped project runs the `unicode` check only: a
+project may keep home paths in fixtures on purpose, and a new gate must not fail on day one.
 
 ## Origin and licenses
 

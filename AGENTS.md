@@ -97,7 +97,7 @@ everything done inside that repository. This file keeps governing only what you 
 make help         # list the targets
 make doctor       # read-only check of the machine against the requirements
 make test         # bootstrap for both hosts, the global installer, the scripts, ShellCheck if available
-make docs-check   # relative links in the kit
+make docs-check   # relative links, invisible characters and personal home paths in the kit
 ```
 
 ## Agent host integrations
