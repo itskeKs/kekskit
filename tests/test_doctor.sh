@@ -296,7 +296,7 @@ run_doctor "$home" "$FULL_PATH" 0 1
 [[ $status -eq 0 ]] || fail "hand-kept policy: exit $status"
 has_line 'ok       orchestration policy in ~/.claude/CLAUDE.md (kept by hand, no marker block)' || \
     fail 'hand-kept policy: the heading without a marker is not accepted'
-head -n 1 "$KIT_DIR/kit/global/orchestration-policy.md" | grep -Fq '# Subagent orchestration policy' || \
+grep -Fq '# Subagent orchestration policy' < <(head -n 1 "$KIT_DIR/kit/global/orchestration-policy.md") || \
     fail 'kit/global/orchestration-policy.md no longer starts with the heading doctor.sh looks for'
 printf 'test_doctor: hand-kept policy OK\n'
 
