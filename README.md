@@ -142,7 +142,7 @@ place.
 | Command | What it does |
 | --- | --- |
 | `/kit init` | Registers a project. |
-| `/kit status` | Shows what is running and what waits for you, how many issues were opened and closed in the last seven days, how full the inbox is and how many issues are open per tier. |
+| `/kit status` | Shows what is running and what waits for you, how many issues were opened and closed in the last seven days, how full the inbox is, how many issues are open per tier and how many kit files the project copied have changed since it was last synchronised. |
 | `/kit next` | Starts the chain at the next eligible issue, by outcome where the project has them. `/kit next <outcome>` prefers one. |
 | `/kit issue N`, `/kit pr N` | Start the chain at one issue or one pull request. |
 | `/kit bug <text>`, `/kit feat <text>` | Turn a sentence into an issue and start its session. |

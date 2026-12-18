@@ -56,7 +56,10 @@ verbatim, never do the project work here.
    an ended chain). Then open PRs with CI state and review marker, the milestone's issues with
    their flags, the intake numbers (issues created and closed in seven days, open inbox lines, open
    bundles, open items per tier; "not set up" where the project has no inbox or labels yet),
-   worktrees and locks. Omit empty sections. A project with `MERGE_BY=maintainer`
+   worktrees and locks, and the project's one `kit` line (how many files the project copied from the
+   kit changed in the kit since its `KIT_SYNCED` commit, or that none did, or that the commit is not
+   recorded: information, never an item of "Needs you"; never record a commit yourself, the owner
+   names it). Omit empty sections. A project with `MERGE_BY=maintainer`
    (someone else merges; `merge_by` in the JSON) lists only our own PRs, as "Waiting for maintainer"
    with CI state, review decision and "taken over by maintainer" where others committed to one, and
    only the owner's issues: report those PRs as waiting, never as a running chain. When the
@@ -302,7 +305,9 @@ follows the project's template and rules, get the owner's OK, create it, and sta
 Run `python3 KIT/playbook/session-briefs/fill-brief.py init <repo-path>` (default: the checkout
 you are in) and show the TODO keys it reports with their meaning (the project file explains each
 key in a comment). Do not invent values; ask the user for the ones you cannot derive, write them
-into the file, and run `fill-brief.py check`.
+into the file, and run `fill-brief.py check`. `KIT_SYNCED` is no TODO: ask the owner once which kit
+commit the project's copied files come from (the sha `bootstrap.sh` printed) and record it with
+`fill-brief.py synced <repo-path> --commit <sha>`; when they do not know it, leave it unset.
 Then offer `/kit scripts` once: a project that adopts the kit usually has procedures its sessions
 have been running by hand.
 

@@ -4,11 +4,14 @@ the branches a project selects, the findings intake (inbox issue, labels, the tr
 known to init, check and every brief, the Outcomes section of a project's roadmap selects the outcome blocks
 (ORDER, MODE) and the outcome brief, and HANDOVER selects the chain (CHAIN, NEXT_ISSUE): the relay hands the
 issue session's PR to a maintainer session (HANDOFF) that picks the next issue, with an optional preferred
-outcome (PREFER), while the parallel chain and a project whose maintainer merges keep the brief they had."""
+outcome (PREFER), while the parallel chain and a project whose maintainer merges keep the brief they had. The
+optional key KIT_SYNCED (the kit commit a project's copied files come from) is written only by `synced`, which
+leaves every other line of the project file alone, and no other command needs or reports it."""
 
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1473,6 +1476,153 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("start a second chain only on the user's explicit yes", skill)
         self.assertNotIn("if a chain is running, say so and leave the issue to the picker", skill)
         self.assertIn("`running` and duplicate checks", flat(CODEX_SKILL.read_text()))  # the Codex skill points at the same checks
+
+    # ---- KIT_SYNCED: the kit commit the project's copied files come from (optional; written only by `synced`)
+
+    def make_kit(self, root="kit", nested_in=None):
+        """A throwaway kit checkout holding a copy of fill-brief.py (the script reads the kit checkout it lives in) with two
+        commits; returns (first, second) as full shas. `nested_in` makes the kit a plain folder inside that git repository."""
+        kit = Path(self.tmp.name) / (nested_in or "") / root
+        briefs = kit / "playbook" / "session-briefs"
+        briefs.mkdir(parents=True)
+        for name in ("fill-brief.py", "outcomes.py"):
+            shutil.copy(BRIEFS / name, briefs / name)
+        (kit / "kit" / "common").mkdir(parents=True)
+        self.kit, self.kit_script = kit, briefs / "fill-brief.py"
+        top = Path(self.tmp.name) / nested_in if nested_in else kit
+        if root == "plain":  # no git at all
+            return None, None
+        subprocess.run(["git", "init", "-q", "-b", "main", str(top)], check=True)
+        shas = []
+        for text in ("one", "two"):
+            (kit / "kit" / "common" / "AGENTS.md").write_text(text)
+            self.kit_git("add", "-A", root=top)
+            self.kit_git("commit", "-q", "-m", text, root=top)
+            shas.append(self.kit_git("rev-parse", "HEAD", root=top).strip())
+        return tuple(shas)
+
+    def kit_git(self, *args, root=None):
+        done = subprocess.run(["git", "-C", str(root or self.kit), "-c", "user.name=t", "-c", "user.email=t@t.test", *args],
+                              check=True, capture_output=True, text=True)
+        return done.stdout
+
+    def run_synced(self, *args, expect=0, cwd=None, script=None):
+        proc = subprocess.run([sys.executable, str(script or self.kit_script), "synced", *args], env=self.env, capture_output=True,
+                              text=True, cwd=cwd)
+        self.assertEqual(proc.returncode, expect, proc.stdout + proc.stderr)
+        return proc
+
+    def test_init_and_check_neither_write_nor_need_the_optional_kit_key(self):
+        self.run_script("init", str(self.repo))
+        self.assertNotIn("KIT_SYNCED", self.config.read_text())
+        self.assertNotIn("KIT_SYNCED", self.run_script("init", str(self.repo), "--force").stdout)
+        self.complete_config()
+        for value in (None, "TODO", "", "0" * 40, "not a sha"):  # absent, a TODO, empty, unknown, garbage: nothing is reported or refused
+            with self.subTest(value=value):
+                self.set_key("KIT_SYNCED", value)
+                self.assertEqual(self.run_script("check", "demo").stdout.split(": ", 1)[1].strip(), "complete")
+                for text in (self.run_script("issue", "demo", "7").stdout, self.run_script("triage", "demo").stdout):
+                    self.assertNotIn("KIT_SYNCED", text)
+
+    def test_synced_records_the_full_sha_and_keeps_every_other_line(self):
+        first, second = self.make_kit()
+        self.run_script("init", str(self.repo))
+        before = self.config.read_text() + "\n# my own note\nSOMETHING_ELSE=1\n"
+        self.config.write_text(before)
+        out = self.run_synced("demo", "--commit", first[:10]).stdout  # an abbreviation names the commit; the file gets all of it
+        self.assertEqual(out, f"{self.config}: KIT_SYNCED not recorded -> {first[:7]}\n")
+        recorded = before + f"\n# {fb.KIT_SYNCED_HELP}\nKIT_SYNCED={first}\n"
+        self.assertEqual(self.config.read_text(), recorded)
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], first)
+        out = self.run_synced("demo", "--commit", second).stdout  # a second run replaces the line where it is
+        self.assertEqual(out, f"{self.config}: KIT_SYNCED {first[:7]} -> {second[:7]}\n")
+        self.assertEqual(self.config.read_text(), recorded.replace(first, second))
+        out = self.run_synced("demo", "--commit", second).stdout  # the same commit again changes nothing
+        self.assertEqual(out, f"{self.config}: KIT_SYNCED already {second[:7]}\n")
+        self.assertEqual(self.config.read_text(), recorded.replace(first, second))
+
+    def test_synced_without_a_commit_records_the_head_of_the_kit_checkout_and_finds_the_project_three_ways(self):
+        first, second = self.make_kit()
+        self.run_script("init", str(self.repo))
+        self.run_synced("demo")  # by name
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], second)
+        self.run_synced("demo", "--commit", first)
+        self.run_synced(str(self.repo))  # by checkout path
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], second)
+        self.run_synced("demo", "--commit", "HEAD~1")
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], first)
+        self.run_synced(cwd=self.repo)  # by the current directory
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], second)
+        self.assertEqual(self.config.read_text().count("KIT_SYNCED="), 1)
+
+    def test_synced_refuses_what_is_no_commit_of_the_kit_and_changes_nothing(self):
+        first, _ = self.make_kit()
+        self.run_script("init", str(self.repo))
+        before = self.config.read_text()
+        tree = self.kit_git("rev-parse", "HEAD:kit").strip()
+        for rev in ("no-such-rev", "0" * 40, tree, "HEAD:kit", "HEAD~5"):
+            with self.subTest(rev=rev):
+                proc = self.run_synced("demo", "--commit", rev, expect=1)
+                self.assertIn(f"{rev!r} is no commit of the kit checkout", proc.stderr)
+        for rev in ("--upload-pack=x", ""):
+            with self.subTest(rev=rev):
+                self.assertIn("--commit must be a commit of the kit checkout", self.run_synced(f"--commit={rev}", "demo", expect=1).stderr)
+        self.assertEqual(self.config.read_text(), before)
+        self.config.unlink()
+        self.assertIn("does not exist; run init", self.run_synced(str(self.repo), "--commit", first, expect=1).stderr)
+        self.assertFalse(self.config.exists())
+
+    def test_synced_without_a_commit_refuses_a_kit_checkout_with_uncommitted_changes_under_kit(self):
+        first, second = self.make_kit()
+        self.run_script("init", str(self.repo))
+        before = self.config.read_text()
+        tracked = self.kit / "kit" / "common" / "AGENTS.md"
+        tracked.write_text("edited")
+        untracked = self.kit / "kit" / "common" / "NEW.md"
+        untracked.write_text("new")
+        refusal = "has uncommitted changes under kit/"
+        self.assertIn(refusal, self.run_synced("demo", expect=1).stderr)
+        self.assertEqual(self.config.read_text(), before)
+        self.kit_git("checkout", "-q", "--", "kit/common/AGENTS.md")
+        self.assertIn(refusal, self.run_synced("demo", expect=1).stderr)  # the untracked file alone is enough: bootstrap would copy it
+        self.assertIn(f"-> {first[:7]}", self.run_synced("demo", "--commit", first).stdout)  # naming the commit is the way out
+        untracked.unlink()
+        (self.kit / "notes.txt").write_text("outside kit/")  # not part of what is copied
+        (self.kit / "playbook" / "scratch.md").write_text("outside kit/")
+        self.assertIn(f"-> {second[:7]}", self.run_synced("demo").stdout)
+
+    def test_synced_needs_the_top_of_a_git_checkout_to_tell_the_commit(self):
+        self.make_kit("plain")  # a kit that is no git checkout (a download)
+        self.run_script("init", str(self.repo))
+        before = self.config.read_text()
+        for args in ((), ("--commit", "HEAD")):
+            self.assertIn("is not the top of a git checkout", self.run_synced("demo", *args, expect=1).stderr)
+        self.make_kit("inner", nested_in="outer")  # a kit folder inside somebody else's repository
+        self.assertEqual(self.kit.name, "inner")
+        self.assertIn("is not the top of a git checkout", self.run_synced("demo", expect=1).stderr)
+        self.assertEqual(self.config.read_text(), before)
+
+    def test_synced_replaces_the_winning_line_in_place_and_keeps_line_endings(self):
+        first, _ = self.make_kit()
+        self.config.parent.mkdir(parents=True)
+        lines = ["PROJECT_NAME=demo-project", f"REPO_PATH={self.repo}", 'KIT_SYNCED="abc"', "# note", "KIT_SYNCED = old", "LAST=1"]
+        self.config.write_bytes("\r\n".join(lines).encode())  # CRLF, no newline at the end
+        self.run_synced("demo", "--commit", first)
+        expected = "\r\n".join(lines[:4] + [f"KIT_SYNCED={first}", "LAST=1"])
+        self.assertEqual(self.config.read_bytes().decode(), expected)  # the last line that sets the key is the one that counts
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], first)
+        bare = "PROJECT_NAME=demo-project\nREPO_PATH=" + str(self.repo)  # no newline at the end, no key yet
+        self.config.write_text(bare)
+        self.run_synced("demo", "--commit", first)
+        self.assertEqual(self.config.read_text(), f"{bare}\n\n# {fb.KIT_SYNCED_HELP}\nKIT_SYNCED={first}\n")
+
+    def test_the_docs_name_the_kit_commit_key_and_its_command(self):
+        for path in (ROOT / "REFERENCE.md", ROOT / "onboarding.md", KIT_SKILL):
+            with self.subTest(path=path.name):
+                text = flat(path.read_text())
+                self.assertIn("`KIT_SYNCED`", text)
+                self.assertIn("fill-brief.py synced", text)
+        self.assertIn("synced", fb.__doc__)
 
 
 if __name__ == "__main__":

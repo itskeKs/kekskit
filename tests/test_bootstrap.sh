@@ -307,6 +307,64 @@ for host in github gitlab; do
     (cd "$target" && python3 -B scripts/test_agent_rules.py >/dev/null 2>&1) || fail "$host: agent-rule tests failed"
 done
 
+# The kit commit the copies come from, and the command that records it (fill-brief.py synced). A throwaway kit
+# checkout keeps these cases independent of the state of the real one.
+fake_kit="$TEST_ROOT/fake-kit"
+mkdir -p "$fake_kit"
+cp -R "$KIT_DIR/bootstrap.sh" "$KIT_DIR/kit" "$fake_kit/"
+git -C "$fake_kit" init -q -b main
+git -C "$fake_kit" add -A
+git -C "$fake_kit" -c user.name=t -c user.email=t@t.test commit -q -m kit
+kit_sha=$(git -C "$fake_kit" rev-parse HEAD)
+fake_bootstrap() {
+    "$BOOTSTRAP_BASH" "$fake_kit/bootstrap.sh" "$@"
+}
+record_line="  $fake_kit/playbook/session-briefs/fill-brief.py synced"
+
+target="$TEST_ROOT/kit-commit"
+new_target "$target"
+output=$(fake_bootstrap "$target" --host github --dry-run)
+output_grep -Fx "Kit commit: would copy from $kit_sha" || fail "dry run does not name the kit commit it would copy from"
+output_grep -Fx "$record_line $target --commit $kit_sha" || fail "dry run does not print the command that records the kit commit"
+if output_grep -F 'Kit commit: copied'; then fail 'dry run says it copied the kit commit'; fi
+output=$(fake_bootstrap "$target" --host github)
+output_grep -Fx "Kit commit: copied from $kit_sha" || fail "a real run does not name the kit commit it copied from"
+output_grep -Fx "$record_line $target --commit $kit_sha" || fail "a real run does not print the command that records the kit commit"
+if output_grep -F 'uncommitted' || output_grep -F 'Skipped files keep'; then
+    fail 'a clean kit and a fresh target got a caveat about the kit commit'
+fi
+if recorded=$(grep -rIlF --exclude-dir=.git "$kit_sha" "$target"); then
+    fail "the kit commit was written into the target: $recorded"
+fi
+output=$(fake_bootstrap "$target" --host github)
+output_grep -Fx '  Skipped files keep their own content: port them before you rely on this commit.' || \
+    fail 'a run that skipped files does not say the kit commit is not the whole story'
+printf 'x\n' >> "$fake_kit/kit/common/AGENTS.md"
+output=$(fake_bootstrap "$target" --host github --dry-run)
+output_grep -Fx '  kit/ has uncommitted changes: this commit does not describe everything copied.' || \
+    fail 'a kit with an edited file does not say HEAD is not what was copied'
+git -C "$fake_kit" checkout -q -- kit/common/AGENTS.md
+output=$(fake_bootstrap "$target" --host github --dry-run)
+if output_grep -F 'uncommitted'; then fail 'a clean kit is reported as edited'; fi
+printf 'new\n' > "$fake_kit/kit/common/NEW.md"
+output=$(fake_bootstrap "$target" --host github --dry-run)
+output_grep -F 'kit/ has uncommitted changes' || fail 'a new file in kit/ is not reported as an uncommitted change'
+rm "$fake_kit/kit/common/NEW.md"
+printf 'x\n' > "$fake_kit/notes.txt"
+output=$(fake_bootstrap "$target" --host github --dry-run)
+if output_grep -F 'uncommitted'; then fail 'a file outside kit/ is reported as an uncommitted change'; fi
+plain_kit="$TEST_ROOT/plain-kit"
+mkdir -p "$plain_kit"
+cp -R "$KIT_DIR/bootstrap.sh" "$KIT_DIR/kit" "$plain_kit/"
+output=$("$BOOTSTRAP_BASH" "$plain_kit/bootstrap.sh" "$target" --host github --dry-run)
+output_grep -F 'Kit commit: unknown' || fail 'a kit that is no git checkout does not say its commit is unknown'
+if output_grep -F 'fill-brief.py synced'; then fail 'a kit without a commit prints a command that records one'; fi
+if [[ "$(git -C "$KIT_DIR" rev-parse --show-toplevel 2> /dev/null)" == "$(cd "$KIT_DIR" && pwd -P)" ]]; then
+    output=$(bootstrap "$target" --host github --dry-run)
+    output_grep -Fx "Kit commit: would copy from $(git -C "$KIT_DIR" rev-parse HEAD)" || fail 'the real kit checkout does not name its HEAD'
+fi
+printf 'test_bootstrap: kit commit OK\n'
+
 assert_bad_args() {
     local status
     if bootstrap "$@" > "$TEST_ROOT/bad-args.log" 2>&1; then

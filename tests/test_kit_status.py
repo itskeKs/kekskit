@@ -357,6 +357,137 @@ class IntakeTest(unittest.TestCase):
                     os.environ["PROJECT_KIT_CONFIG"] = old
 
 
+class KitCopiesTest(unittest.TestCase):
+    """collect_kit and kit_line against a throwaway kit checkout: one commit, then edits in every directory of the kit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.kit = self.base / "kit"
+        self.kit.mkdir()
+        git("init", "-q", "-b", "main", str(self.kit))
+        self.paths = ("kit/common/AGENTS.md", "kit/common/Makefile", "kit/github/repo/ci.yaml", "kit/gitlab/repo/ci.yml",
+                      "kit/github/protect.sh", "kit/gitlab/cli.md", "kit/global/README.md", "README.md")
+        for rel in self.paths:
+            self.put(rel, "one\n")
+        self.first = self.commit("one")
+
+    def put(self, rel, text):
+        path = self.kit / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, message):
+        git("add", "-A", cwd=self.kit)
+        git("commit", "-q", "-m", message, cwd=self.kit)
+        return subprocess.run(["git", "-C", str(self.kit), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    def collect(self, host_cli="gh", synced=None, kit_path=None):
+        env = {"HOST_CLI": host_cli}
+        if synced is not None:
+            env["KIT_SYNCED"] = synced
+        notes = []
+        return ks.collect_kit(ks.project_from_env(env, "demo"), notes, kit_path=kit_path or self.kit), notes
+
+    def test_a_project_file_without_the_key_has_no_commit_recorded_and_costs_no_git_call(self):
+        for synced in (None, "", "TODO"):
+            with self.subTest(synced=synced):
+                kit, notes = self.collect(synced=synced, kit_path=self.base / "missing")  # git would fail here
+                self.assertEqual((kit["state"], kit["synced"], kit["files"], notes), ("not_recorded", "", [], []))
+        self.assertEqual(ks.kit_line(kit), "kit: sync commit not recorded (fill-brief.py synced demo --commit <rev>)")
+
+    def test_copies_are_in_sync_when_nothing_they_come_from_changed(self):
+        self.put("README.md", "two\n")  # not copied
+        self.put("kit/global/README.md", "two\n")  # not copied
+        head = self.commit("two")
+        for synced in (head, head[:7], head.upper(), self.first):
+            with self.subTest(synced=synced):
+                kit, notes = self.collect(synced=synced)
+                self.assertEqual((kit["state"], kit["files"], notes), ("in_sync", [], []))
+                self.assertEqual(ks.kit_line(kit), f"kit: copies in sync with {synced[:7]}")
+
+    def test_only_the_files_a_project_of_that_host_copies_count(self):
+        for rel in self.paths:
+            self.put(rel, "two\n")
+        self.commit("two")
+        github, _ = self.collect("gh", self.first)
+        self.assertEqual((github["state"], github["paths"]), ("changed", ["kit/common", "kit/github/repo"]))
+        self.assertEqual(github["files"], ["kit/common/AGENTS.md", "kit/common/Makefile", "kit/github/repo/ci.yaml"])
+        self.assertEqual(ks.kit_line(github), f"kit: 3 copied files changed since {self.first[:7]}: "
+                                              "kit/common/AGENTS.md, kit/common/Makefile, kit/github/repo/ci.yaml")
+        gitlab, _ = self.collect("glab", self.first)
+        self.assertEqual(gitlab["paths"], ["kit/common", "kit/gitlab/repo"])
+        self.assertEqual(gitlab["files"], ["kit/common/AGENTS.md", "kit/common/Makefile", "kit/gitlab/repo/ci.yml"])
+        other, _ = self.collect("bogus", self.first)  # no host directory to compare
+        self.assertEqual((other["paths"], other["files"]), (["kit/common"], ["kit/common/AGENTS.md", "kit/common/Makefile"]))
+
+    def test_one_file_is_singular_and_only_the_changes_since_the_recorded_commit_count(self):
+        self.put("kit/common/AGENTS.md", "two\n")
+        second = self.commit("two")
+        self.put("kit/common/Makefile", "three\n")
+        self.commit("three")
+        kit, _ = self.collect(synced=second)
+        self.assertEqual(ks.kit_line(kit), f"kit: 1 copied file changed since {second[:7]}: kit/common/Makefile")
+
+    def test_the_text_names_the_first_eight_files_and_counts_the_rest_while_the_json_has_all(self):
+        for number in range(12):
+            self.put(f"kit/common/docs/f{number:02d}.md", "x\n")
+        self.commit("many")
+        kit, _ = self.collect(synced=self.first)
+        self.assertEqual(len(kit["files"]), 12)
+        shown = ", ".join(f"kit/common/docs/f{number:02d}.md" for number in range(8))
+        self.assertEqual(ks.kit_line(kit), f"kit: 12 copied files changed since {self.first[:7]}: {shown}, +4 more")
+
+    def test_a_name_with_spaces_or_letters_beyond_ascii_and_a_rename_come_through_whole(self):
+        self.put("kit/common/my file \u00e9.md", "x\n")
+        git("mv", "kit/common/Makefile", "kit/common/Build.mk", cwd=self.kit)
+        self.commit("odd")
+        kit, _ = self.collect(synced=self.first)
+        self.assertEqual(kit["files"], ["kit/common/Build.mk", "kit/common/Makefile", "kit/common/my file \u00e9.md"])
+
+    def test_uncommitted_edits_of_the_kit_are_not_counted(self):
+        self.put("kit/common/AGENTS.md", "edited, not committed\n")
+        self.assertEqual(self.collect(synced=self.first)[0]["state"], "in_sync")
+
+    def test_a_commit_the_kit_checkout_does_not_have_is_said_so_without_a_note(self):
+        blob = subprocess.run(["git", "-C", str(self.kit), "rev-parse", "HEAD:README.md"], capture_output=True, text=True, check=True).stdout.strip()
+        for synced in ("deadbeef", "d" * 40, blob, "main", "HEAD", "../x"):
+            with self.subTest(synced=synced):
+                kit, notes = self.collect(synced=synced)
+                self.assertEqual((kit["state"], kit["files"], notes), ("unknown_commit", [], []))
+        kit, _ = self.collect(synced="deadbeef")
+        self.assertEqual(ks.kit_line(kit), "kit: sync commit deadbeef not found in the kit checkout (fill-brief.py synced demo --commit <rev>)")
+
+    def test_a_failing_git_is_a_note_and_the_state_unavailable(self):
+        kit, notes = self.collect(synced=self.first, kit_path=self.base / "missing")
+        self.assertEqual((kit["state"], kit["files"]), ("unavailable", []))
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0].startswith("kit copies not compared: git:"), notes)
+        self.assertEqual(ks.kit_line(kit), "")  # the note says it, not a line of its own
+        for failure in (ks.ToolError("git: fatal: not a git repository"), ks.ToolError("git rev-parse --verify timed out after 45s"),
+                        ks.ToolError("git not found")):
+            with self.subTest(failure=str(failure)), mock.patch.object(ks, "run_cmd", side_effect=failure):
+                kit, notes = self.collect(synced=self.first)
+                self.assertEqual((kit["state"], notes), ("unavailable", [f"kit copies not compared: {failure}"]))
+
+    def test_the_kit_line_is_information_and_never_something_that_needs_the_owner(self):
+        quiet = project_result(prs=[pr(1, "round")], issues=[issue(2)])
+        busy = project_result(prs=[pr(1, "not_merged", "Not merged: waiting")], issues=[issue(2, blocked=True)])
+        for state in ("not_recorded", "unknown_commit", "in_sync", "changed", "unavailable"):
+            kit = {"state": state, "synced": "a" * 40, "paths": ["kit/common"], "files": ["kit/common/AGENTS.md"], "record": "fill-brief.py synced demo --commit <rev>"}
+            with self.subTest(state=state):
+                self.assertEqual(ks.needs_you([{**quiet, "kit": kit}]), [])
+                self.assertEqual(ks.needs_you([{**busy, "kit": kit}]), ks.needs_you([busy]))
+
+    def test_the_line_ends_the_project_block_and_a_missing_or_unavailable_state_has_none(self):
+        in_sync = {"state": "in_sync", "synced": "a" * 40, "paths": [], "files": [], "record": ""}
+        self.assertTrue(ks.render_text([rendered(kit=in_sync)], []).endswith("  Issues: none open\n  kit: copies in sync with aaaaaaa\n\nNeeds you: nothing\n"))
+        for kit in (None, {**in_sync, "state": "unavailable"}):
+            self.assertNotIn("kit:", ks.render_text([rendered(kit=kit)], []))
+        self.assertNotIn("kit:", ks.render_text([{key: value for key, value in rendered().items() if key != "kit"}], []))  # a result without the key
+
+
 def project_result(**extra):
     base = {"name": "demo", "pr_abbr": "PR", "milestone": None, "errors": [], "prs": [], "issues": [], "worktrees": [],
             "locks": [], "prs_ok": True, "issues_ok": True}
@@ -1655,13 +1786,37 @@ class EndToEndTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_script(self, *args, env=None, expect=0, cwd=None):
-        proc = subprocess.run([sys.executable, str(SCRIPT), *args], env=env or self.env, capture_output=True, text=True, timeout=60, cwd=cwd)
+    def run_script(self, *args, env=None, expect=0, cwd=None, script=None):
+        proc = subprocess.run([sys.executable, str(script or SCRIPT), *args], env=env or self.env, capture_output=True, text=True, timeout=60, cwd=cwd)
         self.assertEqual(proc.returncode, expect, proc.stdout + proc.stderr)
         return proc
 
-    def document(self, *args):
-        return json.loads(self.run_script("--json", *args).stdout)
+    def document(self, *args, script=None, env=None):
+        return json.loads(self.run_script("--json", *args, script=script, env=env).stdout)
+
+    def kit_copy(self):
+        """A copy of kit-status.py inside a throwaway kit checkout (a git repository of its own), with the commit before and
+        the commit after a change of every directory that a project of either host may copy from. Returns (script, first, second)."""
+        kit = self.base / "kit"
+        briefs = kit / "playbook" / "session-briefs"
+        briefs.mkdir(parents=True)
+        for name in ("kit-status.py", "outcomes.py"):
+            shutil.copy(SCRIPT.parent / name, briefs / name)
+        files = ("kit/common/AGENTS.md", "kit/github/repo/ci.yaml", "kit/gitlab/repo/ci.yml", "kit/github/protect.sh", "kit/global/README.md")
+        git("init", "-q", "-b", "main", str(kit))
+        commits = []
+        for text in ("one\n", "two\n"):
+            for rel in files:
+                (kit / rel).parent.mkdir(parents=True, exist_ok=True)
+                (kit / rel).write_text(text)
+            git("add", "-A", cwd=kit)
+            git("commit", "-q", "-m", text.strip(), cwd=kit)
+            commits.append(subprocess.run(["git", "-C", str(kit), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip())
+        return briefs / "kit-status.py", commits[0], commits[1]
+
+    def record_sync(self, stem, commit):
+        briefs = self.base / "config" / "briefs"
+        (briefs / f"{stem}.env").write_text((briefs / f"{stem}.env").read_text() + f"KIT_SYNCED={commit}\n")
 
     def test_github_project_end_to_end(self):
         doc = self.document("demo")
@@ -1726,6 +1881,54 @@ class EndToEndTest(unittest.TestCase):
         project = self.document("upstream")["projects"][0]
         self.assertIsNone(project["intake"])
         self.assertNotIn("Intake", self.run_script("upstream").stdout)
+
+    def test_a_project_file_without_the_key_says_so_and_needs_nothing(self):
+        doc = self.document("demo")
+        project = doc["projects"][0]
+        self.assertEqual((project["kit"]["state"], project["kit"]["synced"], project["kit"]["files"]), ("not_recorded", "", []))
+        self.assertEqual((project["errors"], project["notes"]), ([], []))
+        self.assertEqual([item["kind"] for item in doc["needs_you"]], ["stale_lock", "blocked", "question", "not_merged", "parked", "orphan"])
+        block = self.run_script("demo").stdout.split("\n\nNeeds you")[0]
+        self.assertEqual(block.splitlines()[-1], "  kit: sync commit not recorded (fill-brief.py synced demo --commit <rev>)")
+
+    def test_the_kit_line_counts_the_copied_files_that_changed_since_the_recorded_commit(self):
+        script, first, second = self.kit_copy()
+        self.record_sync("demo", first)  # a GitHub project
+        self.record_sync("gitlab", first)  # a GitLab project
+        doc = self.document("demo", "gitlab", script=script)
+        demo, gitlab = doc["projects"]
+        self.assertEqual((demo["kit"]["state"], demo["kit"]["synced"], demo["kit"]["files"]),
+                         ("changed", first, ["kit/common/AGENTS.md", "kit/github/repo/ci.yaml"]))
+        self.assertEqual(gitlab["kit"]["files"], ["kit/common/AGENTS.md", "kit/gitlab/repo/ci.yml"])
+        self.assertEqual(demo["notes"], [])
+        self.assertEqual([note for note in gitlab["notes"] if "kit" in note], [])
+        self.assertEqual([item for item in doc["needs_you"] if "kit" in item["text"]], [])
+        self.assertEqual([item["kind"] for item in doc["needs_you"] if item["project"] == "kitdemo"],
+                         ["stale_lock", "blocked", "question", "not_merged", "parked", "orphan"])
+        out = self.run_script("demo", script=script).stdout
+        self.assertIn(f"\n  kit: 2 copied files changed since {first[:7]}: kit/common/AGENTS.md, kit/github/repo/ci.yaml\n\nNeeds you", out)
+        self.record_sync("demo", second)  # the later line of the file wins
+        self.assertEqual(self.document("demo", script=script)["projects"][0]["kit"]["state"], "in_sync")
+        self.assertIn(f"\n  kit: copies in sync with {second[:7]}\n\nNeeds you", self.run_script("demo", script=script).stdout)
+
+    def test_an_unknown_recorded_commit_is_said_so_and_a_kit_that_is_no_checkout_is_a_note(self):
+        script, first, _ = self.kit_copy()
+        self.record_sync("demo", "f" * 40)
+        project = self.document("demo", script=script)["projects"][0]
+        self.assertEqual((project["kit"]["state"], project["notes"], project["errors"]), ("unknown_commit", [], []))
+        self.assertIn(f"  kit: sync commit {'f' * 19}\u2026 not found in the kit checkout (fill-brief.py synced demo --commit <rev>)\n", self.run_script("demo", script=script).stdout)
+        self.record_sync("demo", first)
+        shutil.rmtree(self.base / "kit" / ".git")
+        env = {**self.env, "GIT_CEILING_DIRECTORIES": str(self.base)}  # no repository above the throwaway kit either
+        doc = self.document("demo", script=script, env=env)
+        project = doc["projects"][0]
+        self.assertEqual((project["kit"]["state"], project["errors"]), ("unavailable", []))
+        self.assertEqual(len(project["notes"]), 1)
+        self.assertTrue(project["notes"][0].startswith("kit copies not compared: git: fatal: not a git repository"), project["notes"])
+        self.assertEqual([item["kind"] for item in doc["needs_you"]], ["stale_lock", "blocked", "question", "not_merged", "parked", "orphan"])
+        out = self.run_script("demo", script=script, env=env).stdout
+        self.assertNotIn("\n  kit:", out)
+        self.assertIn("  note: kit copies not compared: git: fatal: not a git repository", out)
 
     def test_a_failing_intake_call_is_a_note_and_leaves_the_rest(self):
         briefs = self.base / "config" / "briefs"

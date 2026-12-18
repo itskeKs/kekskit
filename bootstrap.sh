@@ -111,6 +111,19 @@ if [[ "$dry_run" == false ]] && ! command -v python3 > /dev/null 2>&1; then
     exit 1
 fi
 
+# The kit commit the copies come from, which the owner records in the project file once the project is
+# registered (fill-brief.py synced). Only the top of a git checkout can tell; a note says when kit/ has
+# uncommitted changes, which HEAD does not describe.
+kit_commit=''
+kit_dirty=false
+if command -v git > /dev/null 2>&1 \
+    && [[ $(git -C "$KIT_DIR" rev-parse --show-toplevel 2> /dev/null) == "$(cd "$KIT_DIR" && pwd -P)" ]] \
+    && kit_commit=$(git -C "$KIT_DIR" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null); then
+    [[ -z $(git -C "$KIT_DIR" status --porcelain --untracked-files=all -- kit 2> /dev/null) ]] || kit_dirty=true
+else
+    kit_commit=''
+fi
+
 # A sentinel keeps these arrays defined with nounset on Bash 3.2.
 copied_paths=('')
 skipped_paths=('')
@@ -226,6 +239,21 @@ done
 [[ "$skipped_count" -ne 0 ]] || printf '  (none)\n'
 printf 'Symlink: %s CLAUDE.md -> AGENTS.md\n' "$symlink_action"
 printf 'Default branch: %s\n  (%s)\n\n' "$default_branch" "$default_branch_source"
+if [[ -z "$kit_commit" ]]; then
+    printf 'Kit commit: unknown (%s is not the top of a git checkout)\n\n' "$KIT_DIR"
+else
+    if [[ "$dry_run" == true ]]; then
+        printf 'Kit commit: would copy from %s\n' "$kit_commit"
+    else
+        printf 'Kit commit: copied from %s\n' "$kit_commit"
+    fi
+    [[ "$kit_dirty" == false ]] || \
+        printf '  kit/ has uncommitted changes: this commit does not describe everything copied.\n'
+    [[ "$skipped_count" -eq 0 ]] || \
+        printf '  Skipped files keep their own content: port them before you rely on this commit.\n'
+    printf '  Once the project is registered, record it (onboarding.md, step 10):\n'
+    printf '  %q/playbook/session-briefs/fill-brief.py synced %q --commit %s\n\n' "$KIT_DIR" "$target" "$kit_commit"
+fi
 
 printf '%s\n' \
     'Next steps' \

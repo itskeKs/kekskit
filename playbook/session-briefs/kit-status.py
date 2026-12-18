@@ -55,6 +55,11 @@ nothing changes: no further call, the same text and JSON as before (only the --n
 Only evidence comments by the project's own accounts count: the login `gh` / `glab` is authenticated as, plus
 the logins of OUTCOME_EVIDENCE_AUTHORS (optional, separated by commas or spaces); a comment in the evidence
 format by anybody else is ignored. When the login cannot be read, `outcomes` is null and an error line says why.
+KIT_SYNCED (optional, set by `fill-brief.py synced`) is the kit commit whose copied files the project carries; every
+project block then ends with one line `kit: ...`: how many files under kit/common and the project's host directory
+(kit/github/repo or kit/gitlab/repo), the files bootstrap.sh copies, changed in this kit checkout since that commit,
+with their names, or that the copies are in sync, or that the commit is not recorded or not found. It is information: nothing under "Needs you", and a git failure
+is a note. The JSON has the same facts as the project's `kit` object.
 $PROJECT_KIT_LOCK_DIR replaces /tmp as the place of the lock directories.
 
 Nothing here writes to a host, a repository or a lock.
@@ -79,6 +84,7 @@ from typing import NamedTuple
 from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
+KIT_PATH = HERE.parent.parent  # the kit checkout this script lives in: the one whose files bootstrap.sh copies
 sys.path.insert(0, str(HERE))  # outcomes.py lies next to this script, whatever the current directory is
 
 import outcomes  # noqa: E402
@@ -100,6 +106,9 @@ NEXT_DETAILS = 5  # samples per diagnostic in the compact decision
 NEXT_OUTCOMES = 25  # outcomes listed in the compact decision; counts.outcomes has the total
 NEXT_TEXT = 200  # characters of free-form tracker text in the compact decision
 FINISH_GROUP = "finishes ship-together group"  # start of outcomes.py's reason for the pick that completes a partly merged group
+KIT_HOST_DIRS = {"gh": "kit/github/repo", "glab": "kit/gitlab/repo"}  # next to kit/common, what bootstrap.sh copies for that host
+KIT_FILES_SHOWN = 8  # copied files named in the text line; the JSON has all of them
+KIT_SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 NOT_FOUND = re.compile(r"could not resolve to an issue|\b404\b", re.I)  # gh / glab: no such issue
 # a keyword of a description (any case, optional colon) and the '#N' list after it on the same line: "#1", "#1 #2", "#1, #2 and #3"
 REF_KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|references):?[ \t]+"
@@ -157,6 +166,7 @@ class Project(NamedTuple):
     tier_labels: tuple = DEFAULT_TIERS
     outcome_label_prefix: str = outcomes.DEFAULT_LABEL_PREFIX
     evidence_authors: tuple = ()  # logins besides the authenticated one whose evidence comments count
+    kit_synced: str = ""  # the kit commit whose copied files the project carries; "" when it is not recorded
 
 
 def project_from_env(env: dict, stem: str) -> Project:
@@ -184,6 +194,7 @@ def project_from_env(env: dict, stem: str) -> Project:
         tier_labels=tuple(value(f"TIER_{n}_LABEL") or DEFAULT_TIERS[n - 1] for n in (1, 2, 3)),
         outcome_label_prefix=value("OUTCOME_LABEL_PREFIX") or outcomes.DEFAULT_LABEL_PREFIX,
         evidence_authors=tuple(value("OUTCOME_EVIDENCE_AUTHORS").replace(",", " ").split()),
+        kit_synced=value("KIT_SYNCED"),
     )
 
 
@@ -613,7 +624,7 @@ class ToolError(Exception):
 _SLOTS = threading.BoundedSemaphore(16)  # concurrent child processes over all projects
 
 
-def run_cmd(cmd, env_extra=None, timeout=CALL_TIMEOUT) -> str:
+def run_cmd(cmd, env_extra=None, timeout=CALL_TIMEOUT, ok_exit=(0,)) -> str:
     env = {**os.environ, "NO_COLOR": "1", "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", **(env_extra or {})}
     try:
         with _SLOTS:
@@ -622,7 +633,7 @@ def run_cmd(cmd, env_extra=None, timeout=CALL_TIMEOUT) -> str:
         raise ToolError(f"{cmd[0]} not found")
     except subprocess.TimeoutExpired:
         raise ToolError(f"{' '.join(cmd[:3])} timed out after {timeout}s")
-    if proc.returncode != 0:
+    if proc.returncode not in ok_exit:
         text = " ".join((proc.stderr.strip() or proc.stdout.strip()).split())
         text = re.sub(r"^ERROR\s+", "", text)
         text = text[:160] or f"exit {proc.returncode}"
@@ -1081,6 +1092,34 @@ def collect_intake(project, host, now) -> dict:
     return out
 
 
+def collect_kit(project, notes, kit_path=None) -> dict:
+    """How far the files the project copied from the kit are behind the kit checkout: the files changed under kit/common and
+    the project's host directory (kit/<host>/repo) since the commit KIT_SYNCED names. Never raises: a failing git call is a note and the state
+    `unavailable`. state: not_recorded, unknown_commit (not a commit of the checkout), in_sync, changed, unavailable."""
+    kit_path = kit_path or KIT_PATH
+    paths = ["kit/common"] + ([KIT_HOST_DIRS[project.host_cli]] if project.host_cli in KIT_HOST_DIRS else [])
+    out = {"state": "not_recorded", "synced": project.kit_synced, "paths": paths, "files": [],
+           "record": f"fill-brief.py synced {project.stem} --commit <rev>"}
+    if not project.kit_synced:
+        return out
+    try:
+        found = ""
+        if KIT_SHA.fullmatch(project.kit_synced):  # exit 1 without output: no such commit; any other failure is unavailable
+            found = run_cmd(["git", "-C", str(kit_path), "rev-parse", "--verify", "--quiet", f"{project.kit_synced}^{{commit}}"],
+                            ok_exit=(0, 1)).strip()
+        if not found:
+            out["state"] = "unknown_commit"
+            return out
+        names = run_cmd(["git", "-C", str(kit_path), "diff", "--name-only", "-z", "--no-renames", found, "HEAD", "--", *paths])
+    except (ToolError, OSError) as exc:
+        out["state"] = "unavailable"
+        notes.append(f"kit copies not compared: {exc}")
+        return out
+    out["files"] = sorted(name for name in names.split("\0") if name)
+    out["state"] = "changed" if out["files"] else "in_sync"
+    return out
+
+
 def settle(jobs, errors, describe) -> tuple:
     """({key: result}, failures) of `jobs` ({future: key}); each failed call is an error line `describe(key): reason`."""
     found, failures = {}, 0
@@ -1176,7 +1215,7 @@ def new_result(project):
             "main_branch": project.main_branch, "milestone": project.milestone or None, "lock_max_minutes": project.lock_max,
             "merge_by": project.merge_by, "waiting": [],
             "tier_labels": list(project.tier_labels), "inbox_label": project.inbox_label, "bundle_label": project.bundle_label,
-            "intake": None,
+            "intake": None, "kit": None,
             "errors": [], "notes": [], "prs": [], "issues": [], "worktrees": [], "locks": [],
             "prs_ok": False, "issues_ok": False}
 
@@ -1194,6 +1233,7 @@ def collect_project(project, now, include_issues=True, lock_dir="/tmp", picker=F
         errors.append(f"{type(exc).__name__}: {exc}")
     if next_only:
         return compact_next(project, res, milestone_title, exclude_issue, prefer)
+    res["kit"] = collect_kit(project, res["notes"])
     return res
 
 
@@ -1608,6 +1648,22 @@ def intake_lines(intake) -> list:
     return lines
 
 
+def kit_line(kit) -> str:
+    """The one line about the kit copies of a project, or '' (state unavailable: the note says why)."""
+    state, synced = kit["state"], kit["synced"]
+    if state == "not_recorded":
+        return f"kit: sync commit not recorded ({kit['record']})"
+    if state == "unknown_commit":
+        return f"kit: sync commit {clip(synced, 20)} not found in the kit checkout ({kit['record']})"
+    if state == "in_sync":
+        return f"kit: copies in sync with {synced[:7]}"
+    if state == "changed":
+        files, count = kit["files"], len(kit["files"])
+        names = ", ".join(files[:KIT_FILES_SHOWN]) + (f", +{count - KIT_FILES_SHOWN} more" if count > KIT_FILES_SHOWN else "")
+        return f"kit: {count} copied file{'' if count == 1 else 's'} changed since {synced[:7]}: {names}"
+    return ""
+
+
 def outcome_detail(item) -> str:
     """What an issue line of the outcome block says: why an open issue waits, else its evidence, else that it is workable."""
     evidence = (item["evidence"] or {}).get("effective", "")
@@ -1699,6 +1755,8 @@ def render_text(results, items) -> str:
             for lock in res["locks"]:
                 state = f"STALE ({lock['note']})" if lock["stale"] else "ok" + (f" ({lock['note']})" if lock["note"] else "")
                 out.append(f"    {lock['name']:<22} \"{lock['info']}\"  {fmt_age(lock['age_minutes'])} old, max {res['lock_max_minutes']}m  {state}")
+        if res.get("kit") and kit_line(res["kit"]):
+            out.append(f"  {kit_line(res['kit'])}")
         out.append("")
     out.append(f"Needs you ({len(items)})" if items else "Needs you: nothing")
     for item in items:

@@ -14,6 +14,7 @@ session fills at run time (such as <PR_NO> in the issue brief) are not in the ta
     fill-brief.py triage [<project>] [--copy]
     fill-brief.py consolidate [<project>] [--copy]
     fill-brief.py outcome [<project>] <outcome-id> [--copy]
+    fill-brief.py synced [<project>] [--commit <rev>]   record the kit commit the project's copied files come from
 
 <project> is a checkout path or a project name that matches one file in the config folder
 (a unique part of the name is enough, e.g. "shop"). Left out, it is the project whose
@@ -21,6 +22,13 @@ checkout contains the current directory.
 
 Values given on the command line win over the project file; the project file wins over the
 derived defaults. Nothing here touches the repository.
+
+`synced` sets KIT_SYNCED in the project file to the full sha of <rev> in the kit checkout this script lives in
+(default: its HEAD) and prints old -> new. KIT_SYNCED is optional: the kit commit whose copied files the project
+carries, so that kit-status.py can say how many of them changed since. `init`, `check` and the briefs never
+need it. Every other line of the project file stays as it is. `synced` refuses a rev that is no commit of the kit
+checkout, and, without --commit, a kit checkout with uncommitted changes under kit/: HEAD would not describe
+what bootstrap.sh copies.
 
 The triage brief takes no number: it empties the project's inbox issue. A project with MERGE_BY=maintainer
 has no inbox (its sessions post nothing), so `triage` refuses it.
@@ -143,6 +151,10 @@ PROJECT_KEYS = [
     ("TIER_3_LABEL", "label for tier 3, after launch"),
     ("OUTCOME_LABEL_PREFIX", "prefix of the label that puts an issue into an outcome (prefix + outcome id); used only when docs/roadmap.md has an Outcomes section"),
 ]
+
+# Optional keys: never written by init, never reported by check, never needed by a brief. `synced` writes this one.
+KIT_SYNCED = "KIT_SYNCED"
+KIT_SYNCED_HELP = "full sha of the kit commit whose copied files this project carries (optional; set by fill-brief.py synced)"
 
 # Keys that have a sensible value without asking; a project file that does not name them gets these.
 DEFAULTS = {
@@ -287,6 +299,62 @@ def write_config(path: Path, values):
         lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines))
+
+
+def set_line(text, key, value, help_text):
+    """`text` with `key=value`: the last line that sets `key` replaced, else the key appended after a comment line.
+    Every other line, line ending and comment stays exactly as it is."""
+    lines = text.splitlines(keepends=True)
+    for index in range(len(lines) - 1, -1, -1):
+        raw = lines[index].strip()
+        if raw and not raw.startswith("#") and "=" in raw and raw.split("=", 1)[0].strip() == key:
+            ending = lines[index][len(lines[index].rstrip("\r\n")):]
+            lines[index] = f"{key}={value}" + (ending or "\n")
+            return "".join(lines)
+    if lines and not lines[-1].endswith(("\n", "\r")):
+        lines[-1] += "\n"
+    return "".join(lines) + ("\n" if lines else "") + f"# {help_text}\n{key}={value}\n"
+
+
+def kit_git(*args):
+    """Output of `git -C <kit checkout> <args>`, stripped; None when git is missing, times out or fails."""
+    try:
+        return subprocess.run(["git", "-C", str(KIT_PATH), *args], check=True, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+
+
+def kit_commit(rev):
+    """The full sha of the commit `rev` names in the kit checkout; exits when it names none."""
+    if not rev or rev.startswith("-"):
+        sys.exit(f"--commit must be a commit of the kit checkout, is {rev!r}")
+    sha = kit_git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    if not sha:
+        sys.exit(f"{rev!r} is no commit of the kit checkout {KIT_PATH}")
+    return sha
+
+
+def record_synced(path, commit):
+    """Set KIT_SYNCED in the project file `path` to `commit` (default: the kit checkout's HEAD) and report old -> new."""
+    if not path.exists():
+        sys.exit(f"{path} does not exist; run init <repo-path> first")
+    top = kit_git("rev-parse", "--show-toplevel")
+    if top is None or Path(top).resolve() != KIT_PATH.resolve():
+        sys.exit(f"{KIT_PATH} is not the top of a git checkout, so no kit commit can be told; clone the kit to record one")
+    sha = kit_commit("HEAD" if commit is None else commit)
+    if commit is None and kit_git("status", "--porcelain", "--untracked-files=all", "--", "kit"):
+        sys.exit(f"the kit checkout {KIT_PATH} has uncommitted changes under kit/: HEAD would not describe the files "
+                 f"that were copied; commit them, or name the commit the copies come from with --commit <rev>")
+    with open(path, newline="") as handle:
+        text = handle.read()
+    old = read_config(path).get(KIT_SYNCED, "")
+    if old == sha:
+        print(f"{path}: {KIT_SYNCED} already {sha[:7]}")
+        return
+    with open(path, "w", newline="") as handle:
+        handle.write(set_line(text, KIT_SYNCED, sha, KIT_SYNCED_HELP))
+    print(f"{path}: {KIT_SYNCED} {old[:7] if old else 'not recorded'} -> {sha[:7]}")
 
 
 def missing(values, keys):
@@ -478,6 +546,9 @@ def main(argv=None):
     p_init.add_argument("--force", action="store_true", help="overwrite an existing project file")
     p_check = sub.add_parser("check", help="list keys that are still missing or TODO")
     p_check.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
+    p_synced = sub.add_parser("synced", help="record the kit commit the project's copied files come from (KIT_SYNCED)")
+    p_synced.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
+    p_synced.add_argument("--commit", metavar="REV", help="the kit commit to record; default: HEAD of the kit checkout, which must have no uncommitted changes under kit/")
     for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None), ("outcome", "outcome_id"), ("consolidate", None)):
         p = sub.add_parser(kind, help=f"fill the {kind} brief")
         p.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
@@ -514,6 +585,10 @@ def main(argv=None):
         todo = missing(values, [k for k, _ in PROJECT_KEYS])
         print(f"wrote {path}")
         print(f"fill in: {', '.join(todo)}" if todo else "no TODOs left")
+        return
+
+    if args.cmd == "synced":
+        record_synced(path, args.commit)
         return
 
     values = {**{k: DEFAULTS.get(k, TODO) for k, _ in PROJECT_KEYS}, **read_config(path)}

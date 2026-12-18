@@ -130,7 +130,8 @@ If you use other tooling for these pieces, provide equivalents before you start 
    ./bootstrap.sh ~/work/acme --host github   # or --host gitlab
    ```
    The main branch comes from `origin/HEAD`, else the checked-out branch. `--default-branch NAME`
-   sets it explicitly.
+   sets it explicitly. The output names the kit commit the files were copied from and the command
+   that records it (step 7).
 3. Start Claude Code in the target repository. Run `/rpa-init`, then `/rpa-gen-rules`, then
    `make test-agent-rules`.
 4. Fill `AGENTS.md` and `DESIGN.md` with the project facts and replace the open placeholders
@@ -153,6 +154,7 @@ If you use other tooling for these pieces, provide equivalents before you start 
    project's PRs. `/kit` reads the same file.
    ```bash
    playbook/session-briefs/fill-brief.py init ~/work/acme
+   playbook/session-briefs/fill-brief.py synced ~/work/acme --commit <the sha bootstrap.sh printed>
    playbook/session-briefs/fill-brief.py issue ~/work/acme 1 --copy
    ```
    Or use the skill: `ln -s ~/Developer/project-kit/playbook/skills/kit ~/.claude/skills/kit`.
@@ -173,7 +175,8 @@ under `/tmp`. See [Working with Codex](#working-with-codex) for the Codex tools.
 
 ```
 bootstrap.sh              copies kit/common and kit/<host>/repo into a repository,
-                          creates CLAUDE.md -> AGENTS.md, fills host placeholders and the main branch
+                          creates CLAUDE.md -> AGENTS.md, fills host placeholders and the main branch,
+                          names the kit commit it copied from
 install-global.sh         copies kit/global/agents/*.md to ~/.claude/agents/ and appends the policy
                           to ~/.claude/CLAUDE.md in a marker block; never overwrites, --dry-run previews
 AGENTS.md                 the contract for agents working in this checkout: rules, the two jobs
@@ -243,7 +246,16 @@ the defaults, and a project file that does not name a key with a default gets th
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |
 | `TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL` | `tier:1`, `tier:2`, `tier:3` | The work order: launch blocker, before launch, after launch. The next issue is picked by tier; an issue without one of these labels, and the inbox, are never picked |
 | `OUTCOME_LABEL_PREFIX` | `outcome:` | Prefix of the outcome labels: an issue belongs to the outcome `<id>` by the label `<prefix><id>`. Read only in a project whose `docs/roadmap.md` has an `## Outcomes` section ([Outcomes](#outcomes)) |
+| `KIT_SYNCED` | none: optional, never written by `init`, never reported by `check` | The full sha of the kit commit whose copied files (`kit/common` and `kit/<host>/repo`) the project carries. `fill-brief.py synced` sets it, once after bootstrapping and again after each [port](#porting-a-change-to-a-bootstrapped-project); no brief reads it. `kit-status.py` then ends the project's block with one line: how many of those files changed in the kit since that commit, or that they are in sync. It is information, not an item of "Needs you" |
 | `OUTCOME_EVIDENCE_AUTHORS` | none: the authenticated login only | Further logins, separated by commas or spaces, whose evidence comments count besides the login `gh` or `glab` is authenticated as, e.g. a second maintainer's. Read only by `kit-status.py`, only in a project with an `## Outcomes` section ([Evidence](#evidence)); `fill-brief.py init` does not write it |
+
+`fill-brief.py synced [<project>] [--commit <rev>]` writes `KIT_SYNCED`: the full sha of `<rev>` in the
+kit checkout the script lives in (default: its `HEAD`), printed as `old -> new`. Every other line of the
+project file stays as it is. It refuses a `<rev>` that is no commit of the kit checkout, a kit
+checkout that is not the top of a git checkout, and, without `--commit`, uncommitted changes under
+`kit/`, because `HEAD` then does not describe what was copied. A project bootstrapped before the key
+existed has no recorded commit: name the kit commit its files were last ported from with `--commit`,
+or leave the key unset, and `kit-status.py` says `kit: sync commit not recorded`.
 
 `fill-brief.py` derives the keys that select blocks of the briefs and sets them for every command:
 `ORDER` (`maintainer`, `outcomes` or `tier`: how the next issue is picked), `MODE` (`implement`,
@@ -546,8 +558,13 @@ after the `check_docs.py` line in `scripts/checks.sh`, and add the line
 `docs-check` target of the `Makefile`, so CI runs it too. Run `python3 scripts/check_hygiene.py` once
 before, and fix what it finds or `--exclude` it deliberately.
 
-`git -C <KIT_PATH> diff <old>..HEAD -- kit/common kit/github kit/gitlab` shows exactly these copied
-files, where `<old>` is the kit commit the project was last synchronised with. A project with a
+`git -C <KIT_PATH> diff <old>..HEAD -- kit/common kit/<host>/repo` (`<host>` is `github` or `gitlab`)
+shows exactly these copied files, where `<old>` is `KIT_SYNCED` in the project file, the kit commit
+the project was last synchronised with; `/kit status` already counts them (`kit: 4 copied files changed
+since 1a2b3c4`). The last step of a port is to record the new state:
+`playbook/session-briefs/fill-brief.py synced <project> --commit <rev>`, or without `--commit` for the
+`HEAD` of a clean kit checkout. A project without `KIT_SYNCED` records it once with `--commit`,
+naming the kit commit its files were last ported from. A project with a
 grown tier 3 backlog then runs `/kit consolidate` once, in a chat in its checkout; the session
 proposes first and changes nothing before the owner's yes.
 
@@ -558,7 +575,9 @@ make test
 ```
 
 runs seven suites. `tests/test_bootstrap.sh` bootstraps both hosts into a temp directory. It checks
-files, the symlink, placeholders, default-branch detection, no overwriting and idempotence. On the
+files, the symlink, placeholders, default-branch detection, no overwriting and idempotence, and the
+kit commit it prints in a real run and a dry run (for a kit that is not a git checkout, one with
+uncommitted changes under `kit/`, and a run that skipped files). On the
 result it runs the link checker, the hygiene check (also through `make docs-check`) and the rule test. `tests/test_install_global.sh` runs
 `install-global.sh` against temporary home directories. It checks a fresh install, that a second run
 changes nothing, that an existing agent file or `CLAUDE.md` content is kept, that `--dry-run`
@@ -568,9 +587,10 @@ creates nothing and bad arguments. It never touches your real `~/.claude`.
 for a missing global layer, that a run changes nothing and that no output of the host CLI is
 printed.
 `tests/test_fill_brief.py` covers `fill-brief.py`, including the triage, consolidate and outcome
-briefs, the intake keys and the sentences of the findings rules in the briefs.
+briefs, the intake keys, the sentences of the findings rules in the briefs and `synced` (against a
+throwaway kit checkout: every other line kept, the refusals, the dirty kit).
 `tests/test_kit_status.py` covers `kit-status.py` offline, with fake `gh` and `glab`, including the
-intake numbers and the outcome view. `tests/test_outcomes.py` covers `outcomes.py`: the section
+intake numbers, the outcome view and the `kit:` line (host directories, the cap, each state, git failures). `tests/test_outcomes.py` covers `outcomes.py`: the section
 format and its refusals, the evidence records and the pick with its skip reasons.
 `tests/test_check_hygiene.py` covers `check_hygiene.py` on strings and throwaway directories: every
 code point class, the joiner and byte order mark exceptions, each home path form and the

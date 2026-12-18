@@ -37,7 +37,7 @@ Anyone copying the kit from a feature branch into a repo without `origin/HEAD` p
 `*.pyc`) is never copied. Existing files are left untouched and listed as skipped;
 if the repo already has a `Makefile`, the targets from `kit/common/Makefile`
 (`test-agent-rules`, `docs-check`, `hooks`, the `TESTDB_LOCK`) are taken over by hand. First
-commit: `chore: add project kit`.
+commit: `chore: add project kit`. The output also names the kit commit it copied from; step 10 records it.
 
 ## 2 Warm up context: `/rpa-init`
 
@@ -293,6 +293,13 @@ consolidation session for a grown tier 3 backlog, `/kit bug <text>` or
 procedures that sessions repeat by hand and that could become scripts, and `/kit status`
 shows the project's PRs, issues, worktrees and locks and what needs you. Outside a checkout the commands take
 the project name, and `/kit status` covers all registered projects.
+
+Once the project is registered, record the kit commit its copied files come from, once:
+`playbook/session-briefs/fill-brief.py synced <repo-path> --commit <sha>` with the sha `bootstrap.sh`
+printed (`KIT_SYNCED` in the project file; without `--commit`, the `HEAD` of a clean kit checkout). A
+project bootstrapped earlier names the kit commit its files were last ported from, or leaves it unset.
+`/kit status` then counts the copied files that changed in the kit since, and porting ends with the
+same command ([REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project)).
 
 In Codex the same commands run as `$kit …`: link the supplement once with
 `ln -s <KIT_PATH>/playbook/skills/kit-codex ~/.agents/skills/kit`. It reads the Claude skill and
