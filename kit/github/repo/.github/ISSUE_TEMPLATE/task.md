@@ -10,12 +10,17 @@ labels: task
 
 ## Why it happens
 
-<!-- Only for defects and gaps: the cause, with file references checked against current {{DEFAULT_BRANCH}}
-(`path/to/file:120`). Leave out for new capabilities. -->
+<!-- Only for defects and gaps. First line: `Reproduced: <what was run> → <what it showed>` or
+`Not reproduced: <reason>`. Then the cause, with file references checked against current
+{{DEFAULT_BRANCH}} (`path/to/file:120`); mark a cause the reproduction did not confirm as assumed.
+Leave out for new capabilities. -->
 
 ## Proposed change
 
-<!-- The smallest change that solves it. Reuse what exists; name the files. -->
+<!-- The smallest change that solves it. Reuse what exists; name the files. For a new capability,
+start with where it attaches: the existing mechanism it reuses and the routes, commands or screens
+it touches (`path/to/file:120`, checked against current {{DEFAULT_BRANCH}}), and which part of it
+the code already does. -->
 
 ## User check
 

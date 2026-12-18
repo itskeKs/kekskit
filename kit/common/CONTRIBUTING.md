@@ -65,8 +65,8 @@ links and also runs `make -s lint` when the Makefile defines a `lint` target.
 ## Making a change
 
 1. **Start from an issue.** Every change has one, written as a spec with
-   `{{HOST_ISSUE_TEMPLATE}}`: What, Why it happens (file references checked against `{{DEFAULT_BRANCH}}`),
-   Proposed change, Acceptance, Out of scope. Order: [docs/roadmap.md](docs/roadmap.md).
+   `{{HOST_ISSUE_TEMPLATE}}`: What, Why it happens (the defect reproduced first, file references checked against `{{DEFAULT_BRANCH}}`),
+   Proposed change (for a new capability: where it attaches in the code), Acceptance, Out of scope. Order: [docs/roadmap.md](docs/roadmap.md).
    Read it with `{{HOST_ISSUE_VIEW}}`; the host CLI `{{HOST_CLI}}` is authenticated by a person,
    never by an agent.
 2. **Branch** from `{{DEFAULT_BRANCH}}`: `<type>/<short-name>`, e.g. `feat/signup`, `fix/import-dedup`.

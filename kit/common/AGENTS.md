@@ -95,6 +95,16 @@ enforcement; every baseline and safety rule here stays in force. <!-- proven -->
   an issue names a guard in its acceptance (test, lint rule or check) that covers every place of
   the class, or says why none is possible. Places that do not fit the {{HOST_PR_ABBR}} go into one
   follow-up issue or the open bundle of the class, created with the list before the first branch.
+- Reproduce before fixing: a defect is triggered before its cause is named, with the smallest
+  command, test or request that shows the wrong behaviour. "Why it happens" begins with
+  `Reproduced: <what was run> → <what it showed>` or `Not reproduced: <reason>` (a real device,
+  production data), and a cause the reproduction did not confirm is marked as assumed. The session
+  that takes the issue triggers the defect again in its worktree; if what it sees does not match
+  the stated cause, it corrects the issue before the first test is written.
+- Locate before building: an issue for a new capability says under "Proposed change" where it
+  attaches (the existing mechanism it reuses and the routes, commands or screens it touches, each
+  with a file reference checked against `{{DEFAULT_BRANCH}}`) and which part of it the code already
+  does. A capability the code already has gets no issue.
 - A fresh review covers the {{HOST_PR_ABBR}}'s diff and the code the diff calls or whose behaviour it
   changes. A finding outside that is reported only when it falls in a blocker category, is a
   security or data-loss defect, or is a step of a core journey that a user cannot finish. For a

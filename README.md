@@ -128,7 +128,8 @@ has passed. See [workflow.md](playbook/workflow.md#working-by-outcomes), "Workin
    next due issue, and the chain goes on after each merge: by itself in Codex, and in the Claude
    desktop app with your click on the question the finishing session ends its report with.
 3. **In between: `/kit bug <text>` or `/kit feat <text>`,** when you notice something. It drafts
-   the issue, waits for your OK and starts its session.
+   the issue against the code (a bug is reproduced before its cause is named, a feature says
+   where it attaches and what exists already), waits for your OK and starts its session.
 4. **Now and then: `/kit triage`,** when `/kit status` shows 15 or more open inbox lines or five
    pull requests were merged since the last triage run.
 

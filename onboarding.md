@@ -115,8 +115,9 @@ new `AGENTS.md`. Budget a round of its own per repo for this.
 The roadmap (`docs/roadmap.md`) gets the goal in one sentence and the milestones as
 headings with numbered issue lists; milestone 1 "Foundation" is pre-filled. Each backlog item
 becomes an issue in the spec format of the template (`.gitlab/issue_templates/Default.md` or
-`.github/ISSUE_TEMPLATE/task.md`): What, Why it happens (defects and gaps only, checked against
-`main` with file:line), Proposed change (smallest change, reuse, files named), Acceptance
+`.github/ISSUE_TEMPLATE/task.md`): What, Why it happens (defects and gaps only, reproduced first, checked against
+`main` with file:line), Proposed change (smallest change, reuse, files named; for a new capability
+where it attaches), Acceptance
 (checkboxes, each one verifiable), Out of scope (where it belongs instead). What only the owner
 can decide goes in "Open decisions" of the roadmap and as an issue comment, never as a silent
 assumption. Every issue gets a tier label (step 8): the issue sessions pick the next issue by tier,

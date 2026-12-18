@@ -261,9 +261,21 @@ follows the project's template and rules, get the owner's OK, create it, and sta
    at `REPO_PATH/HOST_ISSUE_TEMPLATE`; the rules "Work comes from issues" and "Cut before coding" in
    `REPO_PATH/AGENTS.md`; `docs/acceptance/README.md` for the user check. It reads the code only as
    far as the draft needs (`rg -n`, line ranges) and returns, in English: a title (imperative, under
-   70 characters) and the body in the template's sections. For `bug`: "Why it happens" is
-   mandatory, with file references checked against `origin/<MAIN_BRANCH>`, and the acceptance list
-   names the regression test that is red before the fix. For `feat`: leave "Why it happens" out.
+   70 characters) and the body in the template's sections. For `bug`: it triggers the defect
+   before it names a cause, with the smallest command, existing test or request that shows the
+   wrong behaviour, and changes nothing in the checkout (a throwaway test lives in the scratchpad
+   and is deleted afterwards; it starts no service that is not already running). "Why it happens"
+   is mandatory and begins with `Reproduced: <what was run> → <what it showed>` or
+   `Not reproduced: <reason>` (a real device, production data, a service it may not start); the
+   cause follows with file references checked against `origin/<MAIN_BRANCH>`, marked as assumed
+   where the reproduction did not confirm it, and the acceptance list names the regression test
+   that is red before the fix. For `feat`: leave "Why it happens" out. It searches the code for
+   the capability first (`rg` for its terms, the routes, commands or screens it would touch), and
+   "Proposed change" begins with where the capability attaches: the existing mechanism it reuses
+   and the entry points it touches, each with a file reference checked against
+   `origin/<MAIN_BRANCH>`, and which part of it the code already does. If the code already does
+   all of it, the builder returns that with the references instead of a draft, and you tell the
+   owner and create nothing.
    "User check" has concrete values worked out from the domain, never from the implementation,
    and "Checked by: agent" unless an agent cannot go there (real device, mail, payment) — then
    `owner`. Acceptance keeps only the boxes that apply. "Out of scope" names what is deliberately
