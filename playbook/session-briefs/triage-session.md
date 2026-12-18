@@ -83,7 +83,7 @@ Commands are given for `gh` and `glab`; the translation of any other `gh` comman
 
 ## Bundle
 
-A bundle is ONE open issue per class, labels `task`, `{{BUNDLE_LABEL}}` and its tier. Create it with `{{HOST_CLI}} issue create -R {{REPO}} --label task --label {{BUNDLE_LABEL}} --label <tier label> --body-file …` (GitLab: `glab issue create -R {{REPO}} -l task,{{BUNDLE_LABEL}},<tier label> -F …`). Its body follows `{{HOST_ISSUE_TEMPLATE}}`:
+A bundle is ONE open issue per class, labels `task`, `{{BUNDLE_LABEL}}` and its tier. Create it with `{{HOST_CLI}} issue create -R {{REPO}} --label task --label {{BUNDLE_LABEL}} --label <tier label> --body-file …` (GitLab: `glab issue create -R {{REPO}} -l task,{{BUNDLE_LABEL}},<tier label> --description-file …`). Its body follows `{{HOST_ISSUE_TEMPLATE}}`:
 
 ```text
 Title: <class, imperative, under 70 characters>

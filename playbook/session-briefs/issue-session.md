@@ -390,7 +390,7 @@ Finding line (one line per confirmed finding; on the covering issue or bundle, o
 - [ ] <class or ?> | <screen or file:line> | <what was seen; UI text verbatim> | <SHA> | {{HOST_PR_ABBR}} #<PR_NO>
 ```
 
-New issue (only for a finding that rule 3 or 4 of the section "Findings" allows, after the search of rule 1 showed no open issue that covers it; one issue per mechanism, created with `gh issue create -R {{REPO}} --label task --label <tier label> --body-file …` or `glab issue create -R {{REPO}} -l task,<tier label> -F …`):
+New issue (only for a finding that rule 3 or 4 of the section "Findings" allows, after the search of rule 1 showed no open issue that covers it; one issue per mechanism, created with `gh issue create -R {{REPO}} --label task --label <tier label> --body-file …` or `glab issue create -R {{REPO}} -l task,<tier label> --description-file …`):
 
 ```text
 Title: <imperative, under 70 characters>
