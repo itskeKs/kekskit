@@ -161,7 +161,7 @@ If you use other tooling for these pieces, provide equivalents before you start 
    In a chat that runs in the project checkout, `/kit init` does the same as `fill-brief.py init`.
    `/kit next` then starts the chain at the next unblocked issue (`/kit next <outcome-id>` prefers an
    outcome), and `/kit status` shows what needs the owner. `/kit issue <N>` and `/kit pr <N>` start
-   the chain at one issue or one PR, and `/kit bug <text>`, `/kit feat <text>`, `/kit triage` and, once and
+   the chain at one issue or one PR, and `/kit bug <text>`, `/kit feat <text>`, `/kit triage`, `/kit update` and, once and
    on the owner's word, `/kit consolidate` start other sessions. `/kit scripts` searches the project once, read-only, for procedures that were run by hand
    at least twice and lists them; a script is built only from an issue the owner agreed to. A project
    that wants to work by outcomes drafts them with `/kit queue` and starts the session of one with
@@ -194,8 +194,8 @@ playbook/
   acceptance.md           user check, blind acceptance agent, owner's acceptance
   codex-briefs.md         what a Codex brief contains and why runs fail
   session-briefs/         issue-session.md, maintainer-session.md, triage-session.md,
-                          consolidate-session.md, outcome-session.md, fill-brief.py, kit-status.py,
-                          outcomes.py
+                          consolidate-session.md, update-session.md, outcome-session.md,
+                          fill-brief.py, kit-status.py, outcomes.py
   skills/kit/             the /kit skill for Claude Code
   skills/kit-codex/       supplement that runs the same commands as $kit in Codex
 kit/global/               global layer: agents/ (scout, builder, verifier, architect), orchestration-policy.md
@@ -246,7 +246,7 @@ the defaults, and a project file that does not name a key with a default gets th
 | `BUNDLE_LABEL` | `bundle` | Label of the bundle issues, one open issue per class of defect |
 | `TIER_1_LABEL`, `TIER_2_LABEL`, `TIER_3_LABEL` | `tier:1`, `tier:2`, `tier:3` | The work order: launch blocker, before launch, after launch. The next issue is picked by tier; an issue without one of these labels, and the inbox, are never picked |
 | `OUTCOME_LABEL_PREFIX` | `outcome:` | Prefix of the outcome labels: an issue belongs to the outcome `<id>` by the label `<prefix><id>`. Read only in a project whose `docs/roadmap.md` has an `## Outcomes` section ([Outcomes](#outcomes)) |
-| `KIT_SYNCED` | none: optional, never written by `init`, never reported by `check` | The full sha of the kit commit whose copied files (`kit/common` and `kit/<host>/repo`) the project carries. `fill-brief.py synced` sets it, once after bootstrapping and again after each [port](#porting-a-change-to-a-bootstrapped-project); no brief reads it. `kit-status.py` then ends the project's block with one line: how many of those files changed in the kit since that commit, or that they are in sync. It is information, not an item of "Needs you" |
+| `KIT_SYNCED` | none: optional, never written by `init`, never reported by `check` | The full sha of the kit commit whose copied files (`kit/common` and `kit/<host>/repo`) the project carries. `fill-brief.py synced` sets it, once after bootstrapping and again after each [port](#porting-a-change-to-a-bootstrapped-project) (the maintainer session that merges a `/kit update` PR does that); of the briefs only the one `fill-brief.py update` fills uses it, to pin the range it ports. `kit-status.py` then ends the project's block with one line: how many of those files changed in the kit since that commit, or that they are in sync. It is information, not an item of "Needs you" |
 | `OUTCOME_EVIDENCE_AUTHORS` | none: the authenticated login only | Further logins, separated by commas or spaces, whose evidence comments count besides the login `gh` or `glab` is authenticated as, e.g. a second maintainer's. Read only by `kit-status.py`, only in a project with an `## Outcomes` section ([Evidence](#evidence)); `fill-brief.py init` does not write it |
 
 `fill-brief.py synced [<project>] [--commit <rev>]` writes `KIT_SYNCED`: the full sha of `<rev>` in the
@@ -256,6 +256,19 @@ checkout that is not the top of a git checkout, and, without `--commit`, uncommi
 `kit/`, because `HEAD` then does not describe what was copied. A project bootstrapped before the key
 existed has no recorded commit: name the kit commit its files were last ported from with `--commit`,
 or leave the key unset, and `kit-status.py` says `kit: sync commit not recorded`.
+
+`fill-brief.py update [<project>] [--copy] [--out FILE]` fills [update-session.md](playbook/session-briefs/update-session.md),
+the brief of the session that [ports](#porting-a-change-to-a-bootstrapped-project) what changed in the copied files
+(`kit/common` and `kit/<host>/repo`) between `KIT_SYNCED` and the kit checkout's `HEAD`. It takes no number and pins the
+range when it fills the brief, so the session ports exactly that: `<KIT_SYNCED>` and `<KIT_HEAD>` (both full shas),
+`<KIT_HOST>` (`github` or `gitlab`, from `HOST_CLI`; the directory `kit/<KIT_HOST>/repo` and the `--host` of
+`bootstrap.sh`) and `<KIT_PATH>` (the kit checkout the script lives in, whatever the project file says). The command
+sets them; the project file supplies only the recorded `KIT_SYNCED`. It exits non-zero, with one line, when
+`KIT_SYNCED` is not set in the project file (it never guesses: `fill-brief.py synced <project> --commit <rev>` records it),
+is no commit of the kit checkout or no ancestor of its `HEAD`; when the kit checkout has uncommitted changes under `kit/`
+(as `synced` without `--commit` refuses); when `HOST_CLI` is neither `gh` nor `glab`; and when no file under the copied
+paths changed in the range (`nothing to port`). The copied paths are the list `kit-status.py` counts for its `kit:` line.
+`MERGE_BY=maintainer` is accepted: the brief then opens its PR without an issue and posts nothing.
 
 `fill-brief.py` derives the keys that select blocks of the briefs and sets them for every command:
 `ORDER` (`maintainer`, `outcomes` or `tier`: how the next issue is picked), `MODE` (`implement`,
@@ -466,6 +479,7 @@ unassigned issues as the kind `unassigned`.
 | `fill-brief.py issue [<project>] <N> [--milestone T] [--handover "after merge"\|"after PR"\|none] [--mode implement\|reconcile\|check] [--outcome <id>]` | the issue brief for that mode and chain; in a project with a section its order and evidence steps follow the outcome logic, otherwise the brief is the tier brief. `--outcome` carries the owner's preferred outcome along the chain and needs `MERGE_BY=session`, `HANDOVER` `after merge` and an id of the section; without it the brief shows no trace of a preference. The outcome session reads the brief with `--handover "after PR"`, the render in which one session takes its issue from the claim to the merge |
 | `fill-brief.py maintainer [<project>] <PR> [--milestone T] [--handover …] [--outcome <id>] [--from-issue <N> --head <sha> --base <branch>]` | the maintainer brief, with the same three options as `issue`. `--from-issue`, `--head` and `--base` (all three or none, with every `MERGE_BY` and handover) add the paragraph that gives this session the PR of issue `<N>` at that head and target branch, and lift its two-hour rule; the session accepts the PR only when its head and target are still exactly these. The relay's issue session passes them, and `/kit pr` passes them, read from the host, for a PR younger than two hours once the user has confirmed that the session that last pushed to it has ended. An `--outcome` id the section does not know only warns and fills the brief without a preference. With `HANDOVER` `after merge` the session ends by running "Next issue", with `after PR` and `none` it starts no successor |
 | `fill-brief.py consolidate [<project>]` | the brief of the consolidation session ([consolidate-session.md](playbook/session-briefs/consolidate-session.md)); refuses with `MERGE_BY=maintainer`. `/kit consolidate` starts it, once and on the owner's word: it proposes read-only, changes the tracker only after the owner's yes in its chat, and holds `/tmp/<project>-consolidate.lock` while it applies |
+| `fill-brief.py update [<project>]` | the brief of the kit update session ([update-session.md](playbook/session-briefs/update-session.md)), pinned to `KIT_SYNCED..HEAD`; refuses without a recorded `KIT_SYNCED`, with an unknown or unreachable one, with uncommitted changes under `kit/` and when nothing copied changed. `/kit update` starts it: the session ports each hunk by hand, opens one issue (not with `MERGE_BY=maintainer`) and one PR with the table and the line `Kit-Synced: <sha>`, and reviews and merges nothing; `/kit pr <N>` then starts the maintainer session, which records the new `KIT_SYNCED` after the merge |
 | `fill-brief.py outcome [<project>] <id>` | the brief of the outcome session ([outcome-session.md](playbook/session-briefs/outcome-session.md)); refuses without a section, for an unknown id and with `MERGE_BY=maintainer` |
 | `/kit queue` | a read-only draft of the section and the labels for a backlog; nothing is written before the owner's yes |
 | `/kit outcome [<id>]` | starts the outcome session, `outcome-<id>`, one per outcome |
@@ -531,7 +545,11 @@ setup, where a Claude Code session hands implementation to Codex through `codex-
 
 `bootstrap.sh` never overwrites, so a change to a copied file reaches a project only when someone
 ports it. Briefs, scripts and the `/kit` skill are not copied: `git pull` in the kit checkout
-updates them. For the findings rules (the small finding fixed in the same PR, the tier threshold of
+updates them. `/kit update` ports the copied files: its session reads the diff between `KIT_SYNCED`
+and the kit's `HEAD`, ports each hunk by hand into the project's own file or skips it with a reason, copies a file
+that is new in the kit with `bootstrap.sh` only when its dry run adds that file alone, never deletes
+or moves a project file, and opens one PR with the table. What follows is what such a port is, and
+the way to do it by hand, for example when the session cannot run. For the findings rules (the small finding fixed in the same PR, the tier threshold of
 the triage run, the review scope, the consolidation run) a project does this, in one commit:
 
 1. `AGENTS.md`, section "Work comes from issues": replace the bullet "A finding outside the scope is
@@ -563,7 +581,9 @@ shows exactly these copied files, where `<old>` is `KIT_SYNCED` in the project f
 the project was last synchronised with; `/kit status` already counts them (`kit: 4 copied files changed
 since 1a2b3c4`). The last step of a port is to record the new state:
 `playbook/session-briefs/fill-brief.py synced <project> --commit <rev>`, or without `--commit` for the
-`HEAD` of a clean kit checkout. A project without `KIT_SYNCED` records it once with `--commit`,
+`HEAD` of a clean kit checkout. The `/kit update` PR carries the line `Kit-Synced: <sha>` in its body, and the maintainer
+session that merges it runs that command with the sha (with `MERGE_BY=maintainer` the owner runs it once the
+maintainer has merged). A project without `KIT_SYNCED` records it once with `--commit`,
 naming the kit commit its files were last ported from. A project with a
 grown tier 3 backlog then runs `/kit consolidate` once, in a chat in its checkout; the session
 proposes first and changes nothing before the owner's yes.
@@ -587,8 +607,10 @@ creates nothing and bad arguments. It never touches your real `~/.claude`.
 for a missing global layer, that a run changes nothing and that no output of the host CLI is
 printed.
 `tests/test_fill_brief.py` covers `fill-brief.py`, including the triage, consolidate and outcome
-briefs, the intake keys, the sentences of the findings rules in the briefs and `synced` (against a
-throwaway kit checkout: every other line kept, the refusals, the dirty kit).
+briefs, the intake keys, the sentences of the findings rules in the briefs, `synced` (against a
+throwaway kit checkout: every other line kept, the refusals, the dirty kit) and `update` (against the same
+throwaway kit: the pinned range, the host directory, the block for `MERGE_BY=maintainer`, each refusal, and the
+maintainer session's rule for the `Kit-Synced:` line).
 `tests/test_kit_status.py` covers `kit-status.py` offline, with fake `gh` and `glab`, including the
 intake numbers, the outcome view and the `kit:` line (host directories, the cap, each state, git failures). `tests/test_outcomes.py` covers `outcomes.py`: the section
 format and its refusals, the evidence records and the pick with its skip reasons.

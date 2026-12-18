@@ -6,7 +6,8 @@ known to init, check and every brief, the Outcomes section of a project's roadma
 issue session's PR to a maintainer session (HANDOFF) that picks the next issue, with an optional preferred
 outcome (PREFER), while the parallel chain and a project whose maintainer merges keep the brief they had. The
 optional key KIT_SYNCED (the kit commit a project's copied files come from) is written only by `synced`, which
-leaves every other line of the project file alone, and no other command needs or reports it."""
+leaves every other line of the project file alone, and no other command but `update` needs or reports it: `update` pins the
+range KIT_SYNCED..HEAD of the kit checkout into its brief and refuses what it cannot port."""
 
 import importlib.util
 import os
@@ -375,7 +376,7 @@ class FillBriefTest(unittest.TestCase):
                 self.assertEqual(used - table_keys - runtime, set())
                 self.assertEqual(table_keys - used, set(), "a table row for a placeholder the brief never uses")
                 self.assertEqual({k for k in table_keys if k not in project_keys} - {"TASK", "PR_NO", "OUTCOME", "OUTCOME_LABEL", "PROJECT_FILE"}
-                                 - set(fb.OPTION_KEYS) - {"DEFAULT_BRANCH"}, set())
+                                 - set(fb.OPTION_KEYS) - set(fb.UPDATE_KEYS) - {"DEFAULT_BRANCH"}, set())
         for key in ("INBOX_ISSUE", "INBOX_LABEL", "BUNDLE_LABEL", "TIER_1_LABEL", "TIER_2_LABEL", "TIER_3_LABEL"):
             self.assertIn(key, project_keys)
             self.assertIn(key, fb.table_keys(BRIEFS / "issue-session.md"))
@@ -383,7 +384,7 @@ class FillBriefTest(unittest.TestCase):
         self.assertIn("OUTCOME_LABEL_PREFIX", project_keys)
         for kind in ("issue", "outcome"):
             self.assertIn("OUTCOME_LABEL_PREFIX", fb.table_keys(BRIEFS / f"{kind}-session.md"))
-        self.assertEqual(set(fb.BRIEFS), {"issue", "maintainer", "triage", "outcome", "consolidate"})
+        self.assertEqual(set(fb.BRIEFS), {"issue", "maintainer", "triage", "outcome", "consolidate", "update"})
 
     def test_maintainer_brief_fills_pr_number(self):
         self.run_script("init", str(self.repo))
@@ -1615,6 +1616,209 @@ class FillBriefTest(unittest.TestCase):
         self.config.write_text(bare)
         self.run_synced("demo", "--commit", first)
         self.assertEqual(self.config.read_text(), f"{bare}\n\n# {fb.KIT_SYNCED_HELP}\nKIT_SYNCED={first}\n")
+
+    # ---- `update`: the brief that ports the kit's changes of the copied files, pinned to KIT_SYNCED..HEAD
+
+    def make_update_kit(self, root="kit", nested_in=None):
+        """make_kit() plus what `update` reads next to its script (its brief, kit-status.py); returns (first, second)."""
+        shas = self.make_kit(root, nested_in)
+        for name in ("update-session.md", "kit-status.py"):
+            shutil.copy(BRIEFS / name, self.kit_script.parent / name)
+        return shas
+
+    def commit_in_kit(self, path, text):
+        """Commit `text` as the file `path` (relative to the kit root) in the kit checkout; returns the new HEAD."""
+        target = self.kit / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        self.kit_git("add", "--", path)
+        self.kit_git("commit", "-q", "-m", path)
+        return self.kit_git("rev-parse", "HEAD").strip()
+
+    def run_update(self, *args, expect=0):
+        proc = subprocess.run([sys.executable, str(self.kit_script), "update", *args], env=self.env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, expect, proc.stdout + proc.stderr)
+        return proc
+
+    def registered_project(self, synced):
+        """The demo project with a complete project file on main and KIT_SYNCED `synced` (None leaves the key out)."""
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        self.set_key("MAIN_BRANCH", "main")
+        self.set_key("KIT_SYNCED", synced)
+
+    def test_update_pins_the_range_and_fills_the_brief(self):
+        first, second = self.make_update_kit()
+        self.registered_project(first[:10])  # an abbreviation is resolved: the brief names both commits in full
+        text = self.run_update("demo").stdout
+        kit = self.kit.resolve()  # the checkout the commits were checked in, not the KIT_PATH of the project file
+        self.assertTrue(text.startswith("You are the kit update session for demo-project"))
+        self.assertNotIn("| Placeholder |", text)
+        self.assertNotIn("<!--", text)
+        self.assertNotRegex(text, r"\{\{[A-Z]")  # no project token is left; `{{…}}` names the kit's tokens in the text
+        for key in fb.table_keys(BRIEFS / "update-session.md"):
+            self.assertNotIn(f"<{key}>", text)
+        self.assertIn(f"between its commits `{first}` and `{second}`", text)
+        self.assertIn(f"git -C {kit} diff --stat {first}..{second} -- kit/common kit/github/repo", text)
+        self.assertIn(f"git -C {kit} diff {first}..{second} -- <file>", text)
+        self.assertIn(f"git -C {kit} show {second}:<path>", text)
+        self.assertIn(f"{kit}/bootstrap.sh <worktree> --host github --default-branch main --dry-run", text)
+        self.assertIn(f"{kit}/playbook/session-briefs/fill-brief.py synced demo-project --commit {second}", text)  # the project file's name
+        self.assertIn("name this session `demo-project: kit update` with `set_session_title`", text)
+        self.assertIn("`Kit-Synced: " + second + "`", text)
+        for runtime in ("<old7>", "<new7>", "<ISSUE_NO>", "<PR_NO>"):  # the session fills these in
+            self.assertIn(runtime, text)
+        self.assertIn("Create the issue", text)  # MERGE_BY=session: one issue, `Closes #N`, the maintainer session merges
+        self.assertIn("Closes #<ISSUE_NO>", text)
+        self.assertIn("The next step is `/kit pr <PR_NO>`", text)
+        self.assertNotIn("guest in its tracker", text)
+        for refused in ("`start_session`", "own_initiative", "closing question"):  # it starts no session
+            self.assertNotIn(refused, text)
+        out = Path(self.tmp.name) / "brief.md"
+        proc = self.run_update("demo", "--out", str(out))
+        self.assertEqual((out.read_text(), proc.stdout), (text, ""))
+        self.assertEqual(self.run_update(str(self.repo)).stdout, text)  # a checkout path instead of the name
+        self.assertEqual(fb.read_config(self.config)["KIT_SYNCED"], first[:10])  # the project file is never written
+
+    def test_update_reads_the_host_directory_that_matches_host_cli(self):
+        first, second = self.make_update_kit()
+        self.registered_project(first)
+        self.set_key("HOST_CLI", "glab")
+        text = self.run_update("demo").stdout  # kit/common/AGENTS.md changed after `first`
+        self.assertIn(f"{first}..{second} -- kit/common kit/gitlab/repo", text)
+        self.assertIn("--host gitlab --default-branch main --dry-run", text)
+        self.assertNotIn("kit/github/repo", text)
+        self.commit_in_kit("kit/github/repo/.github/PULL_REQUEST_TEMPLATE.md", "only the other host changed")
+        self.set_key("KIT_SYNCED", second)
+        self.assertIn("nothing to port: no file under kit/common or kit/gitlab/repo changed", self.run_update("demo", expect=1).stderr)
+        self.set_key("HOST_CLI", "gh")
+        self.assertIn(f"{second}..{self.kit_git('rev-parse', 'HEAD').strip()} -- kit/common kit/github/repo", self.run_update("demo").stdout)
+
+    def test_update_takes_the_block_of_a_project_whose_maintainer_merges(self):
+        first, _ = self.make_update_kit()
+        self.registered_project(first)
+        session = self.run_update("demo").stdout
+        self.set_key("MERGE_BY", "maintainer")
+        for key in ("INBOX_ISSUE", "MERGE_METHOD", "LOCK_MAX"):  # keys a maintainer project need not have
+            self.set_key(key, "TODO")
+        text = self.run_update("demo").stdout  # not refused: the PR is the port, and the maintainer merges it
+        self.assertIn("you are a guest in its tracker: you create no issue and post no comment anywhere", text)
+        self.assertIn("You create no issue.", text)
+        self.assertIn("Once they have merged the PR, the owner records the new state: `python3", text)
+        self.assertIn("- Create an issue, or post a comment, label or assignment anywhere in the tracker.", text)
+        self.assertIn("`Kit-Synced: ", text)  # both modes: the PR names the commit it ported to
+        self.assertNotIn("<!--", text)
+        for gone in ("Create the issue", "Closes #<ISSUE_NO>", "The next step is `/kit pr <PR_NO>`"):
+            self.assertNotIn(gone, text)
+            self.assertIn(gone, session)
+
+    def test_update_refuses_a_project_without_a_recorded_kit_commit_and_never_guesses_one(self):
+        self.make_update_kit()
+        self.registered_project(None)
+        out = Path(self.tmp.name) / "brief.md"
+        for value in (None, "TODO", ""):
+            with self.subTest(value=value):
+                self.set_key("KIT_SYNCED", value)
+                before = self.config.read_text()
+                proc = self.run_update("demo", "--out", str(out), expect=1)
+                self.assertIn(f"KIT_SYNCED is not set in {self.config}", proc.stderr)
+                self.assertIn("record it with fill-brief.py synced demo-project --commit <rev>", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertFalse(out.exists())
+                self.assertEqual(self.config.read_text(), before)  # it records nothing
+
+    def test_update_refuses_a_recorded_value_that_is_no_commit_of_the_kit(self):
+        first, _ = self.make_update_kit()
+        tree = self.kit_git("rev-parse", "HEAD:kit").strip()
+        self.registered_project(first)
+        for value in ("0" * 40, "abcdef0", "not a sha", "main", "HEAD", tree, "--upload-pack=x"):
+            with self.subTest(value=value):
+                self.set_key("KIT_SYNCED", value)
+                proc = self.run_update("demo", expect=1)
+                self.assertIn(f"KIT_SYNCED {value!r} is no commit of the kit checkout", proc.stderr)
+                self.assertIn("record the commit the project's copied files come from with fill-brief.py synced demo-project --commit <rev>",
+                              proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
+    def test_update_refuses_a_kit_checkout_with_uncommitted_changes_under_kit(self):
+        first, second = self.make_update_kit()
+        self.registered_project(first)
+        refusal = "has uncommitted changes under kit/: the update would port, and bootstrap.sh would copy, files that no commit describes"
+        (self.kit / "kit" / "common" / "AGENTS.md").write_text("edited")
+        self.assertIn(refusal, self.run_update("demo", expect=1).stderr)
+        self.kit_git("checkout", "-q", "--", "kit/common/AGENTS.md")
+        untracked = self.kit / "kit" / "common" / "NEW.md"
+        untracked.write_text("new")  # bootstrap.sh would copy it, and no commit describes it
+        self.assertIn(refusal, self.run_update("demo", expect=1).stderr)
+        untracked.unlink()
+        (self.kit / "notes.txt").write_text("outside kit/")  # not part of what is copied
+        (self.kit / "playbook" / "scratch.md").write_text("outside kit/")
+        self.assertIn(f"{first}..{second}", self.run_update("demo").stdout)
+
+    def test_update_refuses_when_no_copied_file_changed(self):
+        _, second = self.make_update_kit()
+        self.registered_project(second)  # nothing since the recorded commit
+        refusal = "nothing to port: no file under kit/common or kit/github/repo changed in the kit between "
+        self.assertIn(f"{refusal}{second[:7]} and {second[:7]}", self.run_update("demo", expect=1).stderr)
+        self.commit_in_kit("playbook/session-briefs/other.md", "outside the copied paths")
+        self.commit_in_kit("kit/gitlab/repo/.gitlab-ci.yml", "the other host")  # this project is on GitHub
+        head = self.commit_in_kit("kit/global/agents/x.md", "kit/global is never copied")
+        proc = self.run_update("demo", expect=1)
+        self.assertIn(f"{refusal}{second[:7]} and {head[:7]}", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        head = self.commit_in_kit("kit/github/repo/.github/PULL_REQUEST_TEMPLATE.md", "this host")
+        self.assertIn(f"{second}..{head} -- kit/common kit/github/repo", self.run_update("demo").stdout)
+
+    def test_update_refuses_a_recorded_commit_the_kit_checkout_has_not_reached(self):
+        first, second = self.make_update_kit()
+        ahead = self.commit_in_kit("kit/common/AGENTS.md", "three")
+        self.registered_project(ahead)
+        self.kit_git("checkout", "-q", second)  # the kit checkout is behind the state the project says it carries
+        proc = self.run_update("demo", expect=1)
+        self.assertIn(f"KIT_SYNCED {ahead[:7]} is not an ancestor of the HEAD {second[:7]} of the kit checkout", proc.stderr)
+        self.kit_git("checkout", "-q", "-b", "other", first)  # another branch of the kit
+        self.commit_in_kit("kit/common/AGENTS.md", "side")
+        self.set_key("KIT_SYNCED", second)
+        self.assertIn("is not an ancestor of the HEAD", self.run_update("demo", expect=1).stderr)
+
+    def test_update_needs_a_host_directory_and_the_top_of_a_git_checkout(self):
+        first, _ = self.make_update_kit()
+        self.registered_project(first)
+        for cli, message in (("npm", "update needs HOST_CLI gh or glab, is 'npm'"), ("TODO", "missing or TODO: HOST_CLI")):
+            with self.subTest(cli=cli):
+                self.set_key("HOST_CLI", cli)
+                self.assertIn(message, self.run_update("demo", expect=1).stderr)
+        self.set_key("HOST_CLI", "gh")
+        self.make_update_kit("plain")  # a kit that is no git checkout (a download): no commit can be told
+        self.assertIn("is not the top of a git checkout", self.run_update("demo", expect=1).stderr)
+        self.make_update_kit("inner", nested_in="outer")  # a kit folder inside somebody else's repository
+        self.assertIn("is not the top of a git checkout", self.run_update("demo", expect=1).stderr)
+
+    def test_check_covers_the_update_brief_and_the_other_briefs_never_name_its_keys(self):
+        first, _ = self.make_update_kit()
+        self.registered_project(first)
+        for merge_by in ("session", "maintainer"):
+            self.set_key("MERGE_BY", merge_by)
+            self.assertIn("complete", self.run_script("check", "demo").stdout)
+        self.set_key("MERGE_BY", "session")
+        for text in (self.run_script("issue", "demo", "7").stdout, self.run_script("triage", "demo").stdout,
+                     self.run_script("consolidate", "demo").stdout):
+            for key in fb.UPDATE_KEYS:
+                self.assertNotIn(f"<{key}>", text)
+        self.assertIn("fill-brief.py update [<project>]", fb.__doc__)
+
+    def test_the_maintainer_session_records_the_kit_state_after_merging_a_kit_update(self):
+        self.run_script("init", str(self.repo))
+        self.complete_config()
+        rule = flat(line_starting(self.render("maintainer", "42"), "    - **Kit update.**"))
+        for needle in ("If the PR body has a line `Kit-Synced: <sha>`", "fill-brief.py synced demo-project --commit <sha>",
+                       "after the merge and name its `old -> new` line in the report", "The worktree `<repo>-kit-update` that session left"):
+            self.assertIn(needle, rule)
+        self.assertIn(f"{fb.KIT_PATH}/playbook/session-briefs/fill-brief.py synced", rule)
+        self.assertIn("`Kit-Synced: <KIT_HEAD>`", flat((BRIEFS / "update-session.md").read_text()))  # the line the maintainer session reads
+        self.set_key("MERGE_BY", "maintainer")
+        self.assertNotIn("Kit-Synced", self.render("maintainer", "42"))  # that session never merges: the owner records the state
+        self.assertNotIn("Kit-Synced", (BRIEFS / "issue-session.md").read_text())  # an issue session merges only the PR of its own issue
 
     def test_the_docs_name_the_kit_commit_key_and_its_command(self):
         for path in (ROOT / "REFERENCE.md", ROOT / "onboarding.md", KIT_SKILL):

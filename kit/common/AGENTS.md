@@ -270,7 +270,8 @@ Every agent cleans up after itself. What a session creates, it removes when its 
 
 Before starting, a session checks for leftovers (`git worktree list`, `docker compose ls`, its
 scratch directory, its processes) and cleans up first. It removes only what it created itself,
-with one exception: issue and review worktrees whose {{HOST_PR_ABBR}} is merged or closed (above).
+with one exception: issue and review worktrees, and the worktree `<repo>-kit-update` of a kit
+update, whose {{HOST_PR_ABBR}} is merged or closed (above).
 Every other leftover of another session or of the owner is reported, not deleted.
 
 ## Databases and containers

@@ -10,7 +10,9 @@ description: >
   /kit feat <text> draft the issue from a sentence, create it after the owner's OK and start its
   session; /kit triage starts the detached session that empties the project's inbox of recorded
   findings; /kit consolidate starts, on the owner's word, the one-off session that proposes and then
-  merges the project's open tier 3 issues. In a project that works by outcomes, /kit outcome <id> starts the detached session that
+  merges the project's open tier 3 issues; /kit update starts the detached session that ports the
+  kit's changes of the files it copied into the project and opens one PR for them. In a project that
+  works by outcomes, /kit outcome <id> starts the detached session that
   works one outcome and /kit queue drafts the outcome order and the labels for the owner's yes.
   Outside a project checkout the project is named, and /kit status covers all projects.
   /kit init registers a project; /kit scripts lists procedures that sessions repeat by hand and
@@ -73,7 +75,8 @@ verbatim, never do the project work here.
 3. If the user wants to know which sessions are running, call `list_sessions` and match titles
    starting with "Issue" or "Maintainer" or names `issue-*`/`maint-*`/`outcome-*`; do not guess.
 4. End with the one or two commands that make sense next (e.g. `/kit next`, `/kit pr <N>` for a
-   "Not merged" PR whose reason is gone, `/kit triage` when the inbox holds 15 or more open lines).
+   "Not merged" PR whose reason is gone, `/kit triage` when the inbox holds 15 or more open lines,
+   `/kit update` when the `kit` line reports copied files changed since the sync commit).
 
 ## `/kit issue <N> [--milestone T] [--handover "after merge"|"after PR"|none] [--mode implement|reconcile|check] [--outcome <id>]`
 
@@ -230,6 +233,37 @@ trigger and `/kit status` never suggests it. Refused with `MERGE_BY=maintainer`.
 4. Detach it, delete the scratch brief file, reply in one or two lines with the session link and
    that the owner answers the proposal there, in that session's chat.
 
+## `/kit update`
+
+Starts the session that ports the kit's changes of the files it copied into the project (the `kit`
+line of `/kit status`: `kit: N copied files changed since <sha>`) by hand, hunk by hunk, into the
+project's own files and opens one PR with a table of what was ported and what was skipped and why.
+It changes nothing else in the project and reviews and merges nothing: the PR goes to
+`/kit pr <N>`, whose maintainer session records the new `KIT_SYNCED` after the merge. Start it when
+the owner asks, and offer it when `/kit status` shows copied files changed since the sync commit.
+With `MERGE_BY=maintainer` it works too: no issue, nothing posted, and the owner records the state
+once the maintainer has merged the PR.
+
+1. If an open PR from a branch `chore/kit-update-*` exists (`gh pr list -R <REPO> --state open
+   --limit 200 --json number,headRefName`; GitLab `glab mr list -R <REPO> -P 100 -F json`, field `source_branch`;
+   `REPO` and `HOST_CLI` from the project file), a run is under way: name it, offer `/kit pr <N>`
+   instead of a second run, and stop.
+2. Run `python3 KIT/playbook/session-briefs/fill-brief.py update --out <scratchpad>/kit-brief.md`
+   (outside a checkout: `update <project>`). If it exits non-zero, show its one-line reason and
+   stop. For "KIT_SYNCED is not set" ask the owner which kit commit the project's copied files come
+   from (the sha `bootstrap.sh` printed, or the commit they were last ported from) and record it
+   only after their answer, with `fill-brief.py synced <project> --commit <sha>`; never guess it
+   and never take the kit's `HEAD` for it. For "nothing to port" say so: the copies are in sync.
+3. Start it like `/kit triage`, with `name`: `kit-update`, `title`: "<project>: kit update",
+   `background`: "Kit update session for <project>, started with /kit; it ports the kit's changes of
+   the copied files into the project by hand and opens one PR; it reviews and merges nothing; the
+   brief is the full prompt." and `model`: a mid-tier model id (Sonnet) with `effort`: high; writing
+   a rule into a project's own wording is judgment, but nothing here needs the top model.
+4. Detach it, delete the scratch brief file, reply in one or two lines with the session link and
+   that its PR goes to `/kit pr <N>` once it is open (`--handover none` when no chain is to follow
+   its merge). Say too that an open update PR counts as a chain at work: until it is merged or
+   parked, `/kit next` and a running chain start no further issue.
+
 ## `/kit outcome [<id>]`
 
 Starts the orchestrator session for one outcome of a project that works by outcomes: it works the
@@ -307,7 +341,8 @@ you are in) and show the TODO keys it reports with their meaning (the project fi
 key in a comment). Do not invent values; ask the user for the ones you cannot derive, write them
 into the file, and run `fill-brief.py check`. `KIT_SYNCED` is no TODO: ask the owner once which kit
 commit the project's copied files come from (the sha `bootstrap.sh` printed) and record it with
-`fill-brief.py synced <repo-path> --commit <sha>`; when they do not know it, leave it unset.
+`fill-brief.py synced <repo-path> --commit <sha>`; when they do not know it, leave it unset
+(`/kit update` needs it).
 Then offer `/kit scripts` once: a project that adopts the kit usually has procedures its sessions
 have been running by hand.
 
@@ -374,7 +409,8 @@ labels are the maintainer's there. It only drafts: nothing is written before the
 
 ## Rules
 
-- This chat starts sessions and drafts issues; it never implements, reviews, merges, triages or consolidates itself. With
+- This chat starts sessions and drafts issues; it never implements, reviews, merges, triages, consolidates or ports
+  kit changes itself. With
   `MERGE_BY=maintainer` no session merges either, and none comments on the maintainer's issues
   or PRs.
 - An issue is created only after the owner has seen the full draft and said yes.
@@ -386,6 +422,9 @@ labels are the maintainer's there. It only drafts: nothing is written before the
 - `/kit queue` only drafts and lists: it changes nothing until the owner has seen the section, the
   labels and the open questions and said yes. `/kit outcome` and `/kit queue` are never used for
   `MERGE_BY=maintainer`.
+- One kit update run per project: an open PR from a branch `chore/kit-update-*` is the run in
+  progress, and `/kit pr <N>` finishes it. Only `fill-brief.py synced` records `KIT_SYNCED`, at the
+  owner's word or in the maintainer session that merged the update PR.
 - One outcome session per outcome. The open issue worktrees and PRs of an outcome session count as
   a running chain for `/kit next`.
 - Never start a maintainer session for a PR whose issue session is still running.

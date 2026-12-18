@@ -422,6 +422,15 @@ class KitCopiesTest(unittest.TestCase):
         other, _ = self.collect("bogus", self.first)  # no host directory to compare
         self.assertEqual((other["paths"], other["files"]), (["kit/common"], ["kit/common/AGENTS.md", "kit/common/Makefile"]))
 
+    def test_the_copied_paths_are_one_list_that_fill_brief_update_reads_too(self):
+        self.assertEqual(ks.kit_copy_paths("gh"), ["kit/common", "kit/github/repo"])
+        self.assertEqual(ks.kit_copy_paths("glab"), ["kit/common", "kit/gitlab/repo"])
+        self.assertEqual(ks.kit_copy_paths("bogus"), ["kit/common"])
+        for host_cli in ("gh", "glab", "bogus"):
+            with self.subTest(host_cli=host_cli):
+                self.assertEqual(self.collect(host_cli, self.first)[0]["paths"], ks.kit_copy_paths(host_cli))
+        self.assertEqual(sorted(ks.KIT_HOST_DIRS), ["gh", "glab"])  # `update` needs one of them, and names the host from the directory
+
     def test_one_file_is_singular_and_only_the_changes_since_the_recorded_commit_count(self):
         self.put("kit/common/AGENTS.md", "two\n")
         second = self.commit("two")

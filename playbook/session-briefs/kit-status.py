@@ -1092,12 +1092,18 @@ def collect_intake(project, host, now) -> dict:
     return out
 
 
+def kit_copy_paths(host_cli) -> list:
+    """The paths of the kit checkout that bootstrap.sh copies into a project of this host: kit/common and the host's directory
+    (kit/<host>/repo). fill-brief.py update reads the same list, so the two never disagree on what a project carries."""
+    return ["kit/common"] + ([KIT_HOST_DIRS[host_cli]] if host_cli in KIT_HOST_DIRS else [])
+
+
 def collect_kit(project, notes, kit_path=None) -> dict:
     """How far the files the project copied from the kit are behind the kit checkout: the files changed under kit/common and
     the project's host directory (kit/<host>/repo) since the commit KIT_SYNCED names. Never raises: a failing git call is a note and the state
     `unavailable`. state: not_recorded, unknown_commit (not a commit of the checkout), in_sync, changed, unavailable."""
     kit_path = kit_path or KIT_PATH
-    paths = ["kit/common"] + ([KIT_HOST_DIRS[project.host_cli]] if project.host_cli in KIT_HOST_DIRS else [])
+    paths = kit_copy_paths(project.host_cli)
     out = {"state": "not_recorded", "synced": project.kit_synced, "paths": paths, "files": [],
            "record": f"fill-brief.py synced {project.stem} --commit <rev>"}
     if not project.kit_synced:

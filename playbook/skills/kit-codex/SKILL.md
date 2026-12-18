@@ -2,7 +2,7 @@
 name: kit
 description: >-
   Use when the user invokes /kit or $kit, including status, next, issue, pr, outcome, queue,
-  bug, feat, triage, consolidate, or init, or explicitly asks to use their local Project Kit in Codex.
+  bug, feat, triage, consolidate, update, or init, or explicitly asks to use their local Project Kit in Codex.
 ---
 
 # Project Kit: Codex supplement
@@ -53,9 +53,9 @@ task starts its successor itself and ends its report with no closing question fo
   Codex cannot establish the state of Claude sessions; preserve that uncertainty
   and use the original worktree/lock checks as well. Never infer that a foreign
   worktree is abandoned.
-- **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, `/kit consolidate`, `/kit outcome` and `/kit next`
+- **Start a session:** `/kit issue N`, `/kit pr N`, `/kit triage`, `/kit consolidate`, `/kit update`, `/kit outcome` and `/kit next`
   start the requested work after the original eligibility, `running` and duplicate checks (for `/kit outcome`
-  also: no running task for the same outcome). `$kit status` is read-only. Offer `$kit issue N` for
+  also: no running task for the same outcome; for `/kit update`: no open `chore/kit-update-*` PR/MR). `$kit status` is read-only. Offer `$kit issue N` for
   a chosen issue or `$kit next` for the picker, with the project name outside its checkout. Use
   `list_projects`, match the registered `REPO_PATH` on the current host exactly, and use its
   returned project ID with `create_thread`. Do not choose a similarly named
@@ -75,7 +75,8 @@ task starts its successor itself and ends its report with no closing question fo
   file, verbatim: `<PROJECT_NAME> #<N>` at issue creation, and the task renames itself to
   `<PROJECT_NAME> #<N>: <issue title>` after reading it. A maintainer task starts as
   `<PROJECT_NAME> #<issue>: review <PR_ABBR> <N>` (original fallback if there is no linked issue).
-  A triage task is named `<PROJECT_NAME>: triage`, a consolidation task `<PROJECT_NAME>: consolidate` and an outcome task
+  A triage task is named `<PROJECT_NAME>: triage`, a consolidation task `<PROJECT_NAME>: consolidate`, a kit update task
+  `<PROJECT_NAME>: kit update` and an outcome task
   `<PROJECT_NAME> outcome <id>` at creation, and each keeps that name. Never substitute the
   product's marketing name, a slogan or a summary of the work; `kit-status.py` and the owner match
   sessions by this prefix.

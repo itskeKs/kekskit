@@ -61,6 +61,7 @@ In the default chain one issue is in progress at a time; several issue sessions 
 | Outcome session (one per outcome, started by `/kit outcome`) | the subagents' work, on the branch of each of its issues | the branches of its issues only, one push per round | yes, for each issue of its outcome | its issues' PRs, one at a time, after fresh review, green CI and a passed user check, under the merge lock |
 | Triage session (started by the owner, `/kit triage`) | no | never | never | never; it writes to the issue tracker only, on a cheap model ([triage-session.md](session-briefs/triage-session.md)) |
 | Consolidation session (started by the owner, once, `/kit consolidate`) | no | never | never | never; it writes to the issue tracker only, and only after the owner's yes ([consolidate-session.md](session-briefs/consolidate-session.md)) |
+| Kit update session (started by the owner, `/kit update`) | on its own branch, the port of the kit's changes | that branch only | yes, one, with the table of what was ported and skipped | never; the PR goes to a maintainer session, which records `Kit-Synced` after the merge ([update-session.md](session-briefs/update-session.md)) |
 | Codex worker | only per brief | never | never | never |
 | Subagents | no | never | never | never |
 | Acceptance agent | no | never | never | never |

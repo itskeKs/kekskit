@@ -72,8 +72,9 @@ everything done inside that repository. This file keeps governing only what you 
   directories and fake CLIs; they never touch the real `~/.claude`, a real repository or the
   network.
 - **Bootstrapped repositories keep their copies.** Because nothing is overwritten, a change to a
-  kit file reaches an existing project only when someone ports it there. Say in the commit message
-  when a change needs porting.
+  kit file reaches an existing project only when someone ports it there (`/kit update` does, hunk by
+  hunk, from the commit the project recorded as `KIT_SYNCED`). Say in the commit message when a
+  change needs porting.
 - **Scope.** Change what was asked. Do not rewrite neighbouring pages or rules in passing; name what
   you noticed instead.
 

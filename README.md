@@ -132,6 +132,11 @@ has passed. See [workflow.md](playbook/workflow.md#working-by-outcomes), "Workin
    where it attaches and what exists already), waits for your OK and starts its session.
 4. **Now and then: `/kit triage`,** when `/kit status` shows 15 or more open inbox lines or five
    pull requests were merged since the last triage run.
+5. **After a kit update: `/kit update`,** when `/kit status` reports that files the project copied
+   from the kit changed since it was last synchronised. It ports the changes into the project's own
+   files and opens one pull request that lists what was ported and what was skipped and why;
+   `/kit pr <N>` then reviews and merges it. Until then the chain pauses: an open pull request
+   counts as work in progress.
 
 Everything else (`/kit issue N`, `/kit pr N`, `/kit outcome <id>`, `/kit consolidate`,
 `/kit scripts`) is for special cases: when `/kit status` points at it or you want to step in at one
@@ -148,6 +153,7 @@ place.
 | `/kit bug <text>`, `/kit feat <text>` | Turn a sentence into an issue and start its session. |
 | `/kit triage` | Empties the inbox. |
 | `/kit consolidate` | Merges a grown tier 3 backlog, once and only after your yes. |
+| `/kit update` | Ports the kit's changes of the files a project copied into that project, as one pull request. |
 | `/kit scripts` | Lists what sessions keep doing by hand and could be a script. |
 | `/kit queue` | Drafts the outcomes of a backlog for your yes. |
 | `/kit outcome <id>` | Starts the session that works one outcome. |
@@ -217,10 +223,13 @@ the run that saw it to the issue that fixes it.
 The briefs, the scripts and the `/kit` skill are read from the kit checkout: `git pull` there is
 enough for them. The files the bootstrap copied into a project are never overwritten, so the rules
 above reach its `AGENTS.md`, its pull request or merge request template and its `CONTRIBUTING.md`
-only when someone ports them. The steps are in
-[REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project). `/kit status` names the
-copied files that changed in the kit since the project was last synchronised; after porting,
-`fill-brief.py synced <project>` records the new kit commit.
+only when someone ports them. `/kit update` does that: a session reads what changed in the copied
+files since the commit the project was last synchronised with, ports each change by hand into the
+project's own file (or skips it with a reason), and opens one pull request with the table; after
+its merge the new kit commit is recorded in the project file. The steps it follows, and the way to do
+it by hand, are in [REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project).
+`/kit status` names the copied files that changed in the kit since the last synchronisation;
+`fill-brief.py synced <project>` records a kit commit.
 
 ## What you do
 
@@ -307,6 +316,7 @@ overwrites a file and leaves the logins to you.
 | [playbook/roles.md](playbook/roles.md) | Who does what: owner, sessions, reviewer, acceptance agent, workers |
 | [playbook/acceptance.md](playbook/acceptance.md) | The user check and the acceptance run |
 | [playbook/session-briefs/triage-session.md](playbook/session-briefs/triage-session.md) | The triage run that empties the inbox |
+| [playbook/session-briefs/update-session.md](playbook/session-briefs/update-session.md) | The kit update run that ports the kit's changes into a project |
 | [REFERENCE.md](REFERENCE.md) | Everything technical: layout, placeholders, scripts, tests, licenses |
 
 The Codex hook is taken from [coddy-agent](https://github.com/coddy-project/coddy-agent) (MIT).

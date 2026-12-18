@@ -287,7 +287,8 @@ unblocked issue by tier (in a project with an Outcomes section, step 9: by outco
 prefers one; `/kit outcome <id>` starts a session for a whole outcome) as a detached session,
 `/kit issue <N>` the chain at that issue, `/kit pr <N>` a maintainer session for a PR/MR (it
 continues the chain after its merge), `/kit triage` a triage session for the inbox,
-`/kit consolidate` (once, on your word) the
+`/kit update` a session that ports the kit's changes to the copied files into the project as one
+PR/MR, `/kit consolidate` (once, on your word) the
 consolidation session for a grown tier 3 backlog, `/kit bug <text>` or
 `/kit feat <text>` drafts an issue from a sentence and starts it after your OK, `/kit scripts` lists
 procedures that sessions repeat by hand and that could become scripts, and `/kit status`
@@ -298,8 +299,10 @@ Once the project is registered, record the kit commit its copied files come from
 `playbook/session-briefs/fill-brief.py synced <repo-path> --commit <sha>` with the sha `bootstrap.sh`
 printed (`KIT_SYNCED` in the project file; without `--commit`, the `HEAD` of a clean kit checkout). A
 project bootstrapped earlier names the kit commit its files were last ported from, or leaves it unset.
-`/kit status` then counts the copied files that changed in the kit since, and porting ends with the
-same command ([REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project)).
+`/kit status` then counts the copied files that changed in the kit since, and `/kit update` ports them
+and, after the merge of its PR/MR, records the new commit with the same command
+([REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project)); without a recorded
+commit it refuses and asks for one.
 
 In Codex the same commands run as `$kit …`: link the supplement once with
 `ln -s <KIT_PATH>/playbook/skills/kit-codex ~/.agents/skills/kit`. It reads the Claude skill and
@@ -342,6 +345,11 @@ To start the sessions by hand:
 5. The [consolidation session](playbook/session-briefs/consolidate-session.md), once and only on
    your word, with `playbook/session-briefs/fill-brief.py consolidate <repo-path> --copy`: it
    proposes how the open tier 3 issues merge, and changes the tracker only after your yes in its chat.
+6. The [kit update session](playbook/session-briefs/update-session.md), when the files the project
+   copied from the kit changed in the kit, with `playbook/session-briefs/fill-brief.py update
+   <repo-path> --copy` (it needs `KIT_SYNCED`): it ports each change by hand into the project's own
+   file or skips it with a reason, and opens one PR/MR with the table, which a maintainer session
+   (`/kit pr <N>`) merges.
 
 For a repository whose PRs someone else merges (an upstream project), set `MERGE_BY=maintainer` in
 the project file (`session` is the default). The briefs then hold their maintainer-mode blocks:

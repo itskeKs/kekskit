@@ -14,6 +14,7 @@ session fills at run time (such as <PR_NO> in the issue brief) are not in the ta
     fill-brief.py triage [<project>] [--copy]
     fill-brief.py consolidate [<project>] [--copy]
     fill-brief.py outcome [<project>] <outcome-id> [--copy]
+    fill-brief.py update [<project>] [--copy]           port the kit's changes of the copied files since KIT_SYNCED into the project
     fill-brief.py synced [<project>] [--commit <rev>]   record the kit commit the project's copied files come from
 
 <project> is a checkout path or a project name that matches one file in the config folder
@@ -25,8 +26,8 @@ derived defaults. Nothing here touches the repository.
 
 `synced` sets KIT_SYNCED in the project file to the full sha of <rev> in the kit checkout this script lives in
 (default: its HEAD) and prints old -> new. KIT_SYNCED is optional: the kit commit whose copied files the project
-carries, so that kit-status.py can say how many of them changed since. `init`, `check` and the briefs never
-need it. Every other line of the project file stays as it is. `synced` refuses a rev that is no commit of the kit
+carries, so that kit-status.py can say how many of them changed since. `init`, `check` and every brief but
+`update` never need it. Every other line of the project file stays as it is. `synced` refuses a rev that is no commit of the kit
 checkout, and, without --commit, a kit checkout with uncommitted changes under kit/: HEAD would not describe
 what bootstrap.sh copies.
 
@@ -36,6 +37,15 @@ has no inbox (its sessions post nothing), so `triage` refuses it.
 The consolidate brief takes no number either: it reduces the project's open tier 3 issues once, on the owner's word, and
 changes the tracker only after the owner's yes. A project with MERGE_BY=maintainer has no tracker of its own, so
 `consolidate` refuses it as well.
+
+The update brief takes no number either: it ports, by hand and as one PR, what changed in the files bootstrap.sh copies
+(kit/common and the project's kit/<host>/repo) between the recorded KIT_SYNCED and the kit checkout's HEAD. It pins both
+commits when it is filled (<KIT_SYNCED> in full, <KIT_HEAD> in full), so the session ports exactly that range, and the host
+directory (<KIT_HOST>, github or gitlab, from HOST_CLI). It refuses, with one line and a non-zero exit: KIT_SYNCED not set
+in the project file (it never guesses one: record it with `synced <project> --commit <rev>`), KIT_SYNCED no commit of the
+kit checkout or not an ancestor of its HEAD, uncommitted changes under kit/ (as `synced` without --commit does), a HOST_CLI
+other than gh or glab, and no copied file changed in the range ("nothing to port"). It accepts MERGE_BY=maintainer: the brief
+then opens its PR without an issue and posts nothing.
 
 The outcome brief works one outcome of the Outcomes section of the project's docs/roadmap.md (format:
 outcomes.py) as the orchestrator, issue after issue. `outcome` refuses a project with MERGE_BY=maintainer,
@@ -90,6 +100,7 @@ without MERGE_BY or HANDOVER gets the defaults (session, after merge), so the re
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -105,7 +116,7 @@ import outcomes  # noqa: E402
 KIT_PATH = HERE.parent.parent
 BRIEFS = {"issue": HERE / "issue-session.md", "maintainer": HERE / "maintainer-session.md",
           "triage": HERE / "triage-session.md", "outcome": HERE / "outcome-session.md",
-          "consolidate": HERE / "consolidate-session.md"}
+          "consolidate": HERE / "consolidate-session.md", "update": HERE / "update-session.md"}
 CONFIG_DIR = Path(os.environ.get("PROJECT_KIT_CONFIG", Path.home() / ".config" / "project-kit")) / "briefs"
 TODO = "TODO"
 MERGE_BY_VALUES = ("session", "maintainer")
@@ -114,6 +125,8 @@ HANDOVER_VALUES = ("after merge", "after PR", "none")
 MERGE_ONLY = ("MERGE_METHOD", "LOCK_MAX", "INBOX_ISSUE")
 # set only by an option (--outcome, --from-issue/--head/--base); a brief names them only inside the blocks the option selects
 OPTION_KEYS = ("PREFERRED_OUTCOME", "HANDOFF_ISSUE", "HANDOFF_SHA", "HANDOFF_BASE")
+# set only by `update`, from the kit checkout and the project file; the update brief names them in its table
+UPDATE_KEYS = ("KIT_SYNCED", "KIT_HEAD", "KIT_HOST")
 CONDITIONAL = re.compile(r"<!-- (?:if (\w+)=(\w+)|(else)|endif) -->")
 MARKER = re.compile(r"^<!-- (?:if \w+=\w+|else|endif) -->", re.M)
 
@@ -152,7 +165,7 @@ PROJECT_KEYS = [
     ("OUTCOME_LABEL_PREFIX", "prefix of the label that puts an issue into an outcome (prefix + outcome id); used only when docs/roadmap.md has an Outcomes section"),
 ]
 
-# Optional keys: never written by init, never reported by check, never needed by a brief. `synced` writes this one.
+# Optional keys: never written by init, never reported by check, needed by no brief but the update brief. `synced` writes this one.
 KIT_SYNCED = "KIT_SYNCED"
 KIT_SYNCED_HELP = "full sha of the kit commit whose copied files this project carries (optional; set by fill-brief.py synced)"
 
@@ -335,15 +348,25 @@ def kit_commit(rev):
     return sha
 
 
+def require_kit_checkout(purpose):
+    """Exits unless the kit this script lives in is the top of a git checkout: only then can a kit commit be told."""
+    top = kit_git("rev-parse", "--show-toplevel")
+    if top is None or Path(top).resolve() != KIT_PATH.resolve():
+        sys.exit(f"{KIT_PATH} is not the top of a git checkout, so no kit commit can be told; clone the kit to {purpose}")
+
+
+def kit_dirty():
+    """Whether the kit checkout has uncommitted or untracked files under kit/: what bootstrap.sh copies, which no commit describes."""
+    return bool(kit_git("status", "--porcelain", "--untracked-files=all", "--", "kit"))
+
+
 def record_synced(path, commit):
     """Set KIT_SYNCED in the project file `path` to `commit` (default: the kit checkout's HEAD) and report old -> new."""
     if not path.exists():
         sys.exit(f"{path} does not exist; run init <repo-path> first")
-    top = kit_git("rev-parse", "--show-toplevel")
-    if top is None or Path(top).resolve() != KIT_PATH.resolve():
-        sys.exit(f"{KIT_PATH} is not the top of a git checkout, so no kit commit can be told; clone the kit to record one")
+    require_kit_checkout("record one")
     sha = kit_commit("HEAD" if commit is None else commit)
-    if commit is None and kit_git("status", "--porcelain", "--untracked-files=all", "--", "kit"):
+    if commit is None and kit_dirty():
         sys.exit(f"the kit checkout {KIT_PATH} has uncommitted changes under kit/: HEAD would not describe the files "
                  f"that were copied; commit them, or name the commit the copies come from with --commit <rev>")
     with open(path, newline="") as handle:
@@ -355,6 +378,62 @@ def record_synced(path, commit):
     with open(path, "w", newline="") as handle:
         handle.write(set_line(text, KIT_SYNCED, sha, KIT_SYNCED_HELP))
     print(f"{path}: {KIT_SYNCED} {old[:7] if old else 'not recorded'} -> {sha[:7]}")
+
+
+def kit_status_module():
+    """kit-status.py, loaded when `update` needs it: the list of paths bootstrap.sh copies and the shape of a commit are
+    defined there once (kit-status.py counts the same files for the `kit:` line)."""
+    spec = importlib.util.spec_from_file_location("kit_status", HERE / "kit-status.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def kit_is_ancestor(old, new):
+    try:
+        return subprocess.run(["git", "-C", str(KIT_PATH), "merge-base", "--is-ancestor", old, new], capture_output=True,
+                              timeout=30).returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def update_facts(values, path):
+    """Pin what the update session ports: KIT_SYNCED (the recorded commit, in full), KIT_HEAD (the kit checkout's HEAD, in
+    full), KIT_HOST (github or gitlab) and KIT_PATH (this kit checkout) go into `values`. Exits with one line when there
+    is nothing to port or the range cannot be told: no recorded KIT_SYNCED, no commit or no ancestor of HEAD, an unusable
+    HOST_CLI, uncommitted changes under kit/, or no copied file changed. Never guesses a commit."""
+    stem = values["PROJECT_FILE"]
+    record = f"fill-brief.py synced {stem} --commit <rev>"
+    recorded = values.get(KIT_SYNCED, "")
+    if recorded in ("", TODO):
+        sys.exit(f"{KIT_SYNCED} is not set in {path}: the update ports what changed in the kit since the commit the project's "
+                 f"copied files come from, and never guesses it; record it with {record}")
+    cli = values.get("HOST_CLI", TODO)
+    if cli in ("", TODO):
+        sys.exit(f"missing or TODO: HOST_CLI (edit {path})")
+    ks = kit_status_module()
+    if cli not in ks.KIT_HOST_DIRS:
+        sys.exit(f"update needs HOST_CLI gh or glab, is {cli!r}: the kit copies a host directory only for those")
+    require_kit_checkout("port from it")
+    old = kit_git("rev-parse", "--verify", "--quiet", f"{recorded}^{{commit}}") if ks.KIT_SHA.fullmatch(recorded) else None
+    if not old:
+        sys.exit(f"{KIT_SYNCED} {recorded!r} is no commit of the kit checkout {KIT_PATH}; record the commit the project's "
+                 f"copied files come from with {record}")
+    head = kit_commit("HEAD")
+    if kit_dirty():
+        sys.exit(f"the kit checkout {KIT_PATH} has uncommitted changes under kit/: the update would port, and bootstrap.sh "
+                 f"would copy, files that no commit describes; commit or stash them first")
+    if not kit_is_ancestor(old, head):
+        sys.exit(f"{KIT_SYNCED} {old[:7]} is not an ancestor of the HEAD {head[:7]} of the kit checkout {KIT_PATH}: the kit "
+                 f"checkout is behind the recorded state or on another branch, so {old[:7]}..{head[:7]} is not what changed since")
+    paths = ks.kit_copy_paths(cli)
+    changed = kit_git("diff", "--name-only", "--no-renames", old, head, "--", *paths)
+    if changed is None:
+        sys.exit(f"could not compare {old[:7]} and {head[:7]} in the kit checkout {KIT_PATH}")
+    if not changed:
+        sys.exit(f"nothing to port: no file under {' or '.join(paths)} changed in the kit between {old[:7]} and {head[:7]}")
+    # the session reads the range in the checkout the commits were checked in, whatever KIT_PATH of the project file says
+    values.update({KIT_SYNCED: old, "KIT_HEAD": head, "KIT_HOST": ks.KIT_HOST_DIRS[cli].split("/")[1], "KIT_PATH": str(KIT_PATH)})
 
 
 def missing(values, keys):
@@ -549,7 +628,8 @@ def main(argv=None):
     p_synced = sub.add_parser("synced", help="record the kit commit the project's copied files come from (KIT_SYNCED)")
     p_synced.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
     p_synced.add_argument("--commit", metavar="REV", help="the kit commit to record; default: HEAD of the kit checkout, which must have no uncommitted changes under kit/")
-    for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None), ("outcome", "outcome_id"), ("consolidate", None)):
+    for kind, number in (("issue", "issue_no"), ("maintainer", "pr_no"), ("triage", None), ("outcome", "outcome_id"), ("consolidate", None),
+                           ("update", None)):
         p = sub.add_parser(kind, help=f"fill the {kind} brief")
         p.add_argument("repo", nargs="?", help="project name or checkout; default: the project of the current directory")
         if number:
@@ -625,6 +705,8 @@ def main(argv=None):
     elif args.cmd == "maintainer":
         values["PR_NO"] = str(args.pr_no)
         chain_options(args, values)
+    elif args.cmd == "update":
+        update_facts(values, path)
     elif args.cmd == "outcome":
         values["OUTCOME"] = args.outcome_id
         values["OUTCOME_LABEL"] = values["OUTCOME_LABEL_PREFIX"] + args.outcome_id
