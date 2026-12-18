@@ -218,7 +218,9 @@ The briefs, the scripts and the `/kit` skill are read from the kit checkout: `gi
 enough for them. The files the bootstrap copied into a project are never overwritten, so the rules
 above reach its `AGENTS.md`, its pull request or merge request template and its `CONTRIBUTING.md`
 only when someone ports them. The steps are in
-[REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project).
+[REFERENCE.md](REFERENCE.md#porting-a-change-to-a-bootstrapped-project). `/kit status` names the
+copied files that changed in the kit since the project was last synchronised; after porting,
+`fill-brief.py synced <project>` records the new kit commit.
 
 ## What you do
 
