@@ -296,6 +296,14 @@ for host in github gitlab; do
         fail "$host: bootstrapped hygiene check failed: $(cat "$TEST_ROOT/hygiene.log")"
     grep -Fq 'python3 scripts/check_hygiene.py --check unicode' "$target/scripts/checks.sh" || \
         fail "$host: scripts/checks.sh does not run the unicode hygiene check"
+    grep -Fq 'python3 scripts/check_hygiene.py --check unicode' "$target/Makefile" || \
+        fail "$host: the docs-check target of the Makefile does not run the unicode hygiene check"
+    if command -v make >/dev/null 2>&1; then
+        make -s -C "$target" docs-check > "$TEST_ROOT/docs-check.log" 2>&1 || \
+            fail "$host: make docs-check failed on the bootstrapped repository: $(cat "$TEST_ROOT/docs-check.log")"
+        grep -Fq 'check_hygiene: OK' "$TEST_ROOT/docs-check.log" || \
+            fail "$host: make docs-check did not run the hygiene check: $(cat "$TEST_ROOT/docs-check.log")"
+    fi
     (cd "$target" && python3 -B scripts/test_agent_rules.py >/dev/null 2>&1) || fail "$host: agent-rule tests failed"
 done
 

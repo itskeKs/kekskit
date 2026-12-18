@@ -41,7 +41,8 @@ Rules provide context; AGENTS.md retains the safety baseline and tests/CI check 
 - **`make test`** — agent-rule contracts, then the project test suite (`{{TEST_CMD}}`, takes
   {{SUITE_DURATION}}).
 - **`make lint`** — the project static checks (`{{LINT_CMD}}`).
-- **`make docs-check`** — relative links and images in tracked Markdown outside `docs/archive/`.
+- **`make docs-check`** — relative links and images in tracked Markdown outside `docs/archive/`,
+  and no invisible characters in tracked text files.
 - **`make test-agent-rules`** — paired bodies/activation, the `CLAUDE.md` symlink and Codex hook
   contracts; Python stdlib only, no database. Run after changing rules or the adapter.
 

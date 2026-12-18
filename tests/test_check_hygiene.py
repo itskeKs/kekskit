@@ -409,12 +409,35 @@ class FileSetTest(TreeTest):
         code, out, _ = self.run_script()
         self.assertEqual((code, out), (0, "check_hygiene: OK (1 text files, unicode, paths)\n"))
 
+    def test_a_file_with_a_nul_byte_is_binary_even_when_it_is_valid_utf8(self):
+        self.write("blob.dat", b"ab\x00" + ZWSP.encode() + b"\n")
+        self.write("text.md", "fine\n")
+        code, out, _ = self.run_script()
+        self.assertEqual((code, out), (0, "check_hygiene: OK (1 text files, unicode, paths)\n"))
+
+    def test_a_stray_invalid_byte_does_not_hide_the_rest_of_a_text_file(self):
+        self.write("notes.md", b"caf\xff ok\n" + b"ab" + ZWSP.encode() + b"\n" + LINUX.encode() + b"jdoe\n")
+        code, lines, out, _ = self.findings()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[0], "notes.md:2: U+200B zero-width character at column 3")
+        self.assertEqual(len(lines), 2)
+        self.assertIn("personal home path", lines[1])
+
+    def test_a_latin_1_file_without_a_nul_byte_counts_as_text(self):
+        self.write("latin1.txt", b"caf\xe9 \xff\xfe\n")
+        code, out, _ = self.run_script()
+        self.assertEqual((code, out), (0, "check_hygiene: OK (1 text files, unicode, paths)\n"))
+
+    def test_the_replacement_character_itself_is_not_a_finding(self):
+        self.write("a.md", "caf\ufffd\n")
+        self.assertEqual(self.run_script()[0], 0)
+
     def test_a_text_file_next_to_binary_files_is_still_checked(self):
         self.write("image.png", b"\x89PNG\r\n\x1a\n\xff\xfe")
         self.write("text.md", "x" + ZWSP)
         self.assertEqual(self.findings()[1], ["text.md:1: U+200B zero-width character at column 2"])
 
-    def test_any_extension_counts_as_text_when_it_is_utf8(self):
+    def test_any_extension_counts_as_text_without_a_nul_byte(self):
         self.write("Makefile", "x" + ZWSP + "\n")
         self.write("noext", "x" + chr(0xE0041) + "\n")
         self.write(".hidden/env", "x" + chr(0x202E) + "\n")

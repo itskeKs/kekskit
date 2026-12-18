@@ -12,9 +12,10 @@ Two checks, chosen with --check (repeatable; both run by default):
            with a concrete name. Placeholders such as <name>, {user} or $USER are fine.
 
 Check the files git tracks under --root, or every file below it when it is not a git repository.
-Skip files that are not valid UTF-8, symlinks, and --exclude path prefixes. Report each finding
-as "path:line: message" and exit 1; a message names the code point as U+XXXX and the column,
-never the character itself.
+Skip binary files (a file with a NUL byte), symlinks, and --exclude path prefixes. A text file
+that is not valid UTF-8 is still read, with a replacement character for each bad byte, so one
+stray byte never hides the rest of the file. Report each finding as "path:line: message" and exit 1; a
+message names the code point as U+XXXX and the column, never the character itself.
 """
 
 import argparse
@@ -132,16 +133,17 @@ def list_files(root: Path):
 
 
 def check_file(root: Path, rel: str, checks):
-    """Return (problems, readable) for one file; a file that is not UTF-8 text is not readable."""
+    """Return (problems, readable) for one file; a file with a NUL byte is binary and not readable."""
     path = root / rel
     if path.is_symlink() or not path.is_file():
         return [], False
     try:
-        text = path.read_bytes().decode("utf-8")
-    except UnicodeDecodeError:
-        return [], False
+        data = path.read_bytes()
     except OSError as error:
         return [f"{rel}: cannot read file ({error.strerror or error})"], False
+    if b"\0" in data:
+        return [], False
+    text = data.decode("utf-8", errors="replace")
     found = sorted(item for name in checks for item in FINDERS[name](text))
     return [f"{rel}:{line}: {message}" for line, _, message in found], True
 

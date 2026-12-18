@@ -540,8 +540,10 @@ the triage run, the review scope, the consolidation run) a project does this, in
    `playbook/session-briefs/fill-brief.py check <project>`.
 
 The hygiene check (`scripts/check_hygiene.py`) reaches a project the same way: copy the file from
-`kit/common/scripts/` and add the line `python3 scripts/check_hygiene.py --check unicode || status=1`
-after the `check_docs.py` line in `scripts/checks.sh`. Run `python3 scripts/check_hygiene.py` once
+`kit/common/scripts/`, add the line `python3 scripts/check_hygiene.py --check unicode || status=1`
+after the `check_docs.py` line in `scripts/checks.sh`, and add the line
+`python3 scripts/check_hygiene.py --check unicode` after `python3 scripts/check_docs.py` in the
+`docs-check` target of the `Makefile`, so CI runs it too. Run `python3 scripts/check_hygiene.py` once
 before, and fix what it finds or `--exclude` it deliberately.
 
 `git -C <KIT_PATH> diff <old>..HEAD -- kit/common kit/github kit/gitlab` shows exactly these copied
@@ -557,7 +559,7 @@ make test
 
 runs seven suites. `tests/test_bootstrap.sh` bootstraps both hosts into a temp directory. It checks
 files, the symlink, placeholders, default-branch detection, no overwriting and idempotence. On the
-result it runs the link checker, the hygiene check and the rule test. `tests/test_install_global.sh` runs
+result it runs the link checker, the hygiene check (also through `make docs-check`) and the rule test. `tests/test_install_global.sh` runs
 `install-global.sh` against temporary home directories. It checks a fresh install, that a second run
 changes nothing, that an existing agent file or `CLAUDE.md` content is kept, that `--dry-run`
 creates nothing and bad arguments. It never touches your real `~/.claude`.
@@ -572,8 +574,8 @@ intake numbers and the outcome view. `tests/test_outcomes.py` covers `outcomes.p
 format and its refusals, the evidence records and the pick with its skip reasons.
 `tests/test_check_hygiene.py` covers `check_hygiene.py` on strings and throwaway directories: every
 code point class, the joiner and byte order mark exceptions, each home path form and the
-placeholders, `--check` and `--exclude`, binary files, symlinks, the git-tracked file set, and that
-`checks.sh` fails on an invisible character. ShellCheck then runs over the shell scripts, directly if
+placeholders, `--check` and `--exclude`, binary files and text files with a stray invalid byte,
+symlinks, the git-tracked file set, and that `checks.sh` fails on an invisible character. ShellCheck then runs over the shell scripts, directly if
 installed or through Docker, else it is skipped.
 
 ```bash
@@ -593,11 +595,13 @@ included. The script has two checks, `--check unicode` and `--check paths` (both
 - `paths` flags personal home paths (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`) with a
   concrete name; placeholders such as `<name>` or `$USER` pass.
 
-It reads the files git tracks, or all files when the directory is no repository, skips files that
-are not UTF-8 and symlinks, and takes `--exclude PREFIX` like `check_docs.py`. A finding is
+It reads the files git tracks, or all files when the directory is no repository, skips binary files
+(a NUL byte) and symlinks, and takes `--exclude PREFIX` like `check_docs.py`. A text file that is
+not valid UTF-8 is still read, so one stray byte does not hide the rest of it. A finding is
 `path:line: message` with the code point as `U+XXXX` and its column, never the character itself. The
-pre-commit gate `scripts/checks.sh` of a bootstrapped project runs the `unicode` check only: a
-project may keep home paths in fixtures on purpose, and a new gate must not fail on day one.
+pre-commit gate `scripts/checks.sh` and the `docs-check` target of a bootstrapped project (what its
+CI runs) run the `unicode` check only: a project may keep home paths in fixtures on purpose, and a
+new gate must not fail on day one.
 
 ## Origin and licenses
 

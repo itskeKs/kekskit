@@ -27,8 +27,9 @@ test-agent-rules: ## Paired rules, CLAUDE.md symlink and Codex hook contracts (s
 lint: ## Run the project static checks
 	{{LINT_CMD}}
 
-docs-check: ## Relative Markdown links and image paths resolve (docs/archive/ excluded)
+docs-check: ## Relative Markdown links resolve (docs/archive/ excluded); no invisible characters in tracked files
 	python3 scripts/check_docs.py
+	python3 scripts/check_hygiene.py --check unicode
 
 hooks: ## Enable pre-commit lint and Markdown link checks
 	git config core.hooksPath .githooks
